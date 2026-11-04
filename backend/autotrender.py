@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -42,6 +43,13 @@ _CANDLE_FILE = os.path.join(os.path.dirname(__file__), "..", "data",
                             "candles.json")
 _candles = CandleBuilder(timeframe_secs=60, max_bars=500,
                          persist_path=_CANDLE_FILE)
+# Dedicated thread pool for Kotak broker REST calls.  The default executor
+# (min(32, cpu+4) workers) is shared with every asyncio.to_thread() user
+# including the health endpoint.  When 19 chain_snapshot calls each block
+# 30-60s on a 429 SDK retry, they exhaust the default pool, starving
+# /api/health and triggering the watchdog restart storm.  A small dedicated
+# pool caps broker concurrency and keeps the default pool free.
+_BROKER_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="broker")
 # Dashboard memory: last chain/engine/ballot/decisions + call records.
 # Saved every publish, reloaded on boot — restarts and after-hours show
 # last-known state instead of emptiness.
@@ -293,6 +301,10 @@ def set_manager(manager) -> None:
         feed = getattr(manager, "market_feed", None)
         if feed is not None:
             feed.add_tick_callback(_tick_handler)
+            # Clear stale-tick baselines when the WS reconnects so the
+            # first post-reconnect tick isn't wrongly rejected by the
+            # candle builder's jump-limit guard.
+            feed.add_on_connect_callback(_candles.clear_basis)
     except Exception:
         log.exception("autotrender tick wiring failed — engine status stays empty")
 
@@ -1388,15 +1400,28 @@ async def scheduler_tick(now: Optional[datetime] = None,
         return {"action": "skip", "reason": "kotak not authenticated"}
     spot = bars[-1]["c"]
     try:
-        # Broker REST is synchronous (httpx + a 30s SDK rate-limiter wait).
-        # Calling it inline blocked the event loop for minutes on a 429
-        # storm, which starved /api/status and made the watchdog restart
-        # the whole process every 5 minutes. Keep it off the loop.
-        snap = await asyncio.to_thread(
-            chain.chain_snapshot, kotak.client, cm, underlying=sym,
-            segment=cfg.get("segment", "nse_fo"),
-            spot=spot, width=cfg.get("width", 9),
-            count=cfg.get("count", 20))
+        # Pre-flight: if a 429 cooldown is active, let chain_snapshot serve
+        # the stale cache WITHOUT occupying a thread-pool worker.  The call
+        # is cheap (dict lookup + deepcopy, <1 ms) and never issues REST.
+        if chain.is_rate_limited():
+            snap = chain.chain_snapshot(
+                kotak.client, cm, underlying=sym,
+                segment=cfg.get("segment", "nse_fo"),
+                spot=spot, width=cfg.get("width", 9),
+                count=cfg.get("count", 20))
+        else:
+            # Broker REST is synchronous (httpx + a 30s SDK rate-limiter
+            # wait).  Run in a DEDICATED pool so a 429 storm can't exhaust
+            # the default executor that the health endpoint and other
+            # asyncio.to_thread() callers share.
+            loop = asyncio.get_running_loop()
+            snap = await loop.run_in_executor(
+                _BROKER_POOL,
+                lambda: chain.chain_snapshot(
+                    kotak.client, cm, underlying=sym,
+                    segment=cfg.get("segment", "nse_fo"),
+                    spot=spot, width=cfg.get("width", 9),
+                    count=cfg.get("count", 20)))
     except Exception:
         log.exception("scheduler chain snapshot failed")
         _publish_engine(moment, "chain snapshot failed", bars=bars,
@@ -1578,7 +1603,7 @@ async def _scheduler_loop() -> None:
                 _ensure_watch_subs()
             except Exception:
                 pass
-            for cfg in SYMBOL_CFGS:
+            for i, cfg in enumerate(SYMBOL_CFGS):
                 try:
                     result = await scheduler_tick(cfg=cfg)
                     if result.get("action") != "skip":
@@ -1589,6 +1614,11 @@ async def _scheduler_loop() -> None:
                 except Exception:
                     log.exception("scheduler [%s] tick error",
                                   cfg.get("symbol"))
+                # Stagger books: 3s gap keeps 19 × chain_snapshot from
+                # saturating the broker thread pool in one burst. Total
+                # sweep ≈ 57s, fits inside the 60s interval.
+                if i < len(SYMBOL_CFGS) - 1:
+                    await asyncio.sleep(3)
         except asyncio.CancelledError:
             break
         except Exception:

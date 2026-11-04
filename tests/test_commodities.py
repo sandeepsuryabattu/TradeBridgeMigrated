@@ -153,19 +153,24 @@ class TestCommodityRouting:
         """Live bug 2026-10-16: HDFCBANK 730PE never resolved (pending, no LTP).
         Kotak stores strike x100 ("73000") and _strike_of only undoes that
         above 99999, so sub-1000 strikes never matched."""
+        from datetime import datetime, timedelta
         from backend.contract_master import ContractMaster
+        d1 = datetime.now() + timedelta(days=20)
+        d2 = datetime.now() + timedelta(days=50)
+        sym1 = f"HDFCBANK{d1.strftime('%y%b').upper()}730PE"
+        sym2 = f"HDFCBANK{d2.strftime('%y%b').upper()}730PE"
         cm = ContractMaster()
         cm._segments["nse_fo"] = [
-            {"pTrdSymbol": "HDFCBANK26NOV730PE", "pSymbol": "T1",
+            {"pTrdSymbol": sym2, "pSymbol": "T1",
              "pStrikePrice": "73000", "pOptionType": "PE",
-             "pExpiryDate": "1795824000", "lLotSize": "650"},
-            {"pTrdSymbol": "HDFCBANK26OCT730PE", "pSymbol": "T2",
+             "pExpiryDate": str(int(d2.timestamp())), "lLotSize": "650"},
+            {"pTrdSymbol": sym1, "pSymbol": "T2",
              "pStrikePrice": "73000", "pOptionType": "PE",
-             "pExpiryDate": "1793404800", "lLotSize": "650"},
+             "pExpiryDate": str(int(d1.timestamp())), "lLotSize": "650"},
         ]
         out = cm.resolve({"kind": "OPT", "underlying": "HDFCBANK", "strike": "730",
                           "option_type": "PE", "exchange_segment": "nse_fo", "expiry": None})
-        assert out is not None and out["trading_symbol"] == "HDFCBANK26OCT730PE"
+        assert out is not None and out["trading_symbol"] == sym1
         assert out["instrument_token"] == "T2"
 
     def test_guinea_never_wins_standard_fut(self):

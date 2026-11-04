@@ -184,5 +184,21 @@ class CandleBuilder:
         sym = (symbol or "").upper().strip()
         return len(self._closed.get(sym, [])) + (1 if sym in self._open else 0)
 
+    def clear_basis(self, symbol: str | None = None) -> None:
+        """Reset the stale-tick reference prices.
+
+        Call on WebSocket reconnect so the first tick after the gap isn't
+        compared against a pre-disconnect price and wrongly rejected.
+        Passing a symbol clears only that symbol; None clears all.
+        """
+        if symbol is not None:
+            sym = symbol.upper().strip()
+            self._last_ltp.pop(sym, None)
+            self._last_ts.pop(sym, None)
+        else:
+            self._last_ltp.clear()
+            self._last_ts.clear()
+        log.info("candle basis cleared (%s)", symbol or "all")
+
     def symbols(self) -> List[str]:
         return sorted(set(self._closed) | set(self._open))

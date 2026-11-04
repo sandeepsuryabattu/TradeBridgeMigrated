@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 # synchronous, so the retry storm also blocked the event loop until the
 # watchdog killed the process (858 restarts). Cache snapshots briefly and
 # cool down exponentially on 429 instead of hammering.
-CHAIN_TTL_SECS = float(os.getenv("CHAIN_TTL_SECS", "120"))
+CHAIN_TTL_SECS = float(os.getenv("CHAIN_TTL_SECS", "180"))
 RL_BASE_SECS = float(os.getenv("CHAIN_RL_BASE_SECS", "60"))
 RL_MAX_SECS = float(os.getenv("CHAIN_RL_MAX_SECS", "300"))
 
@@ -77,6 +77,11 @@ def reset_state() -> None:
     _snap_cache.clear()
     _expiry_cache.clear()
     _rl_until, _rl_level, _rl_last_log, _rl_hits = 0.0, 0, 0.0, 0
+
+
+def is_rate_limited() -> bool:
+    """True when a 429 cooldown is active. Callers can skip thread dispatch."""
+    return time.time() < _rl_until
 
 
 def cache_info() -> Dict[str, Any]:

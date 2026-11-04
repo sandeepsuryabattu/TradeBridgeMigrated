@@ -1,32 +1,226 @@
 {
-  "lots": 50,
-  "activationPoints": 8.0,
-  "activationSLOffset": 2.0,
-  "trailGap": 4.0,
-  "bouncePoints": 5,
-  "bufferEnabled": false,
-  "bufferPoints": 2.0,
-  "entryTimerMins": 10,
-  "exitTimerMins": 60,
-  "signalTrailInitialSL": "points_from_ltp",
-  "signalTrailInitialSLPoints": 10.0,
-  "entrySlippage": 0.0,
-  "exitSlippage": 1.0,
-  "slMode": "snap_levels",
-  "snapLevels": [
-    {
-      "snapPts": 8,
-      "offset": 2
-    },
-    {
-      "snapPts": 10,
-      "offset": 2
-    },
-    {
-      "snapPts": 10,
-      "offset": 2
-    }
-  ],
-  "snapTrailAfterL3": true,
-  "snapTrailGap": 4.0
+  "default": {
+    "lots": 50,
+    "activationPoints": 8.0,
+    "activationSLOffset": 2.0,
+    "trailGap": 6.0,
+    "bouncePoints": 1,
+    "bufferEnabled": false,
+    "bufferPoints": 2.0,
+    "entryTimerMins": 10,
+    "exitTimerMins": 60,
+    "signalTrailInitialSL": "points_from_ltp",
+    "signalTrailInitialSLPoints": 8.0,
+    "entrySlippage": 0.0,
+    "exitSlippage": 1.0,
+    "slMode": "signal_trail",
+    "snapLevels": [
+      {
+        "snapPts": 11,
+        "offset": 4
+      },
+      {
+        "snapPts": 15,
+        "offset": 5
+      },
+      {
+        "snapPts": 20,
+        "offset": 5
+      }
+    ],
+    "snapTrailAfterL3": true,
+    "snapTrailGap": 5.0
+  },
+  "NIFTY": {
+    "lots": 50,
+    "activationPoints": 6.0,
+    "activationSLOffset": 2.0,
+    "trailGap": 4.0,
+    "bouncePoints": 4,
+    "bufferEnabled": false,
+    "bufferPoints": 2.0,
+    "entryTimerMins": 10,
+    "exitTimerMins": 60,
+    "signalTrailInitialSL": "points_from_ltp",
+    "signalTrailInitialSLPoints": 8.0,
+    "entrySlippage": 0.0,
+    "exitSlippage": 1.0,
+    "slMode": "signal_trail",
+    "snapLevels": [
+      {
+        "snapPts": 11,
+        "offset": 4
+      },
+      {
+        "snapPts": 15,
+        "offset": 5
+      },
+      {
+        "snapPts": 20,
+        "offset": 5
+      }
+    ],
+    "snapTrailAfterL3": true,
+    "snapTrailGap": 5.0
+  },
+  "SENSEX": {
+    "lots": 50,
+    "activationPoints": 6.0,
+    "activationSLOffset": 2.0,
+    "trailGap": 4.0,
+    "bouncePoints": 4,
+    "bufferEnabled": false,
+    "bufferPoints": 2.0,
+    "entryTimerMins": 10,
+    "exitTimerMins": 60,
+    "signalTrailInitialSL": "points_from_ltp",
+    "signalTrailInitialSLPoints": 8.0,
+    "entrySlippage": 0.0,
+    "exitSlippage": 1.0,
+    "slMode": "signal_trail",
+    "snapLevels": [
+      {
+        "snapPts": 11,
+        "offset": 4
+      },
+      {
+        "snapPts": 15,
+        "offset": 5
+      },
+      {
+        "snapPts": 20,
+        "offset": 5
+      }
+    ],
+    "snapTrailAfterL3": true,
+    "snapTrailGap": 5.0
+  },
+  "EQUITY": {
+    "lots": 25,
+    "activationPoints": 3.0,
+    "activationSLOffset": 1.0,
+    "trailGap": 2.0,
+    "bouncePoints": 0,
+    "bufferEnabled": false,
+    "bufferPoints": 2.0,
+    "entryTimerMins": 10,
+    "exitTimerMins": 60,
+    "signalTrailInitialSL": "points_from_ltp",
+    "signalTrailInitialSLPoints": 2.0,
+    "entrySlippage": 0.0,
+    "exitSlippage": 1.0,
+    "slMode": "signal_trail",
+    "snapLevels": [
+      {
+        "snapPts": 11,
+        "offset": 4
+      },
+      {
+        "snapPts": 15,
+        "offset": 5
+      },
+      {
+        "snapPts": 20,
+        "offset": 5
+      }
+    ],
+    "snapTrailAfterL3": true,
+    "snapTrailGap": 5.0
+  },
+  "NATGASMINI": {
+    "lots": 25,
+    "activationPoints": 1.5,
+    "activationSLOffset": 0.5,
+    "trailGap": 1.0,
+    "bouncePoints": 1,
+    "bufferEnabled": false,
+    "bufferPoints": 2.0,
+    "entryTimerMins": 10,
+    "exitTimerMins": 60,
+    "signalTrailInitialSL": "points_from_ltp",
+    "signalTrailInitialSLPoints": 2.0,
+    "entrySlippage": 0.0,
+    "exitSlippage": 0.2,
+    "slMode": "signal_trail",
+    "snapLevels": [
+      {
+        "snapPts": 11,
+        "offset": 4
+      },
+      {
+        "snapPts": 15,
+        "offset": 5
+      },
+      {
+        "snapPts": 20,
+        "offset": 5
+      }
+    ],
+    "snapTrailAfterL3": true,
+    "snapTrailGap": 5.0
+  },
+  "GOLDM": {
+    "lots": 2,
+    "activationPoints": 120.0,
+    "activationSLOffset": 30.0,
+    "trailGap": 80.0,
+    "bouncePoints": 50,
+    "bufferEnabled": false,
+    "bufferPoints": 2.0,
+    "entryTimerMins": 10,
+    "exitTimerMins": 60,
+    "signalTrailInitialSL": "points_from_ltp",
+    "signalTrailInitialSLPoints": 150.0,
+    "entrySlippage": 0.0,
+    "exitSlippage": 5.0,
+    "slMode": "signal_trail",
+    "snapLevels": [
+      {
+        "snapPts": 11,
+        "offset": 4
+      },
+      {
+        "snapPts": 15,
+        "offset": 5
+      },
+      {
+        "snapPts": 20,
+        "offset": 5
+      }
+    ],
+    "snapTrailAfterL3": true,
+    "snapTrailGap": 5.0
+  },
+  "COMMODITY": {
+    "lots": 50,
+    "activationPoints": 8.0,
+    "activationSLOffset": 2.0,
+    "trailGap": 6.0,
+    "bouncePoints": 1,
+    "bufferEnabled": false,
+    "bufferPoints": 2.0,
+    "entryTimerMins": 10,
+    "exitTimerMins": 60,
+    "signalTrailInitialSL": "points_from_ltp",
+    "signalTrailInitialSLPoints": 8.0,
+    "entrySlippage": 0.0,
+    "exitSlippage": 1.0,
+    "slMode": "signal_trail",
+    "snapLevels": [
+      {
+        "snapPts": 11,
+        "offset": 4
+      },
+      {
+        "snapPts": 15,
+        "offset": 5
+      },
+      {
+        "snapPts": 20,
+        "offset": 5
+      }
+    ],
+    "snapTrailAfterL3": true,
+    "snapTrailGap": 5.0
+  }
 }

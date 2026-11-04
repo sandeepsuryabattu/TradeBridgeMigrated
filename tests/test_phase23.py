@@ -237,7 +237,8 @@ def _weekly_parts(strike="22450", opt="CE"):
     """Dynamic weekly row parts (symbol-mid, row-date, hint) that never expire."""
     tue = _next_tuesday()
     yy = f"{tue.year % 100:02d}"
-    mid = f"NIFTY{yy}O{tue.day}{strike}{opt}"
+    mon_char = {1: "F", 2: "G", 3: "H", 4: "J", 5: "K", 6: "M", 7: "N", 8: "Q", 9: "U", 10: "O", 11: "X", 12: "Z"}[tue.month]
+    mid = f"NIFTY{yy}{mon_char}{tue.day}{strike}{opt}"
     exp = f"{tue.day}-{tue.strftime('%b')}-{tue.year}"
     hint = f"{tue.day} {tue.strftime('%B')} expiry"
     return mid, exp, hint

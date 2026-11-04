@@ -69,3 +69,22 @@ event loop for minutes every sweep.
   scripts/watchdog.sh; VM copy installed at repo root (backup .bak-*).
 - Verify next session: pm2 restart counter flat, data/watchdog.log clean,
   /api/health option_chain.hits only rises briefly on throttle.
+
+## Stability fix 2026-11-04 — restart storm v2 + LTP streaming
+Diagnosis: 1,023 restarts Nov 2–3. Thread-pool exhaustion from 19
+concurrent chain_snapshot → 429 → 30s SDK wait still starved /api/health.
+LTP dead after reconnect: MAX_RECONNECT_ATTEMPTS=5 budget exhausted
+permanently; stale-tick guard rejected 17,579 post-reconnect ticks.
+- Dedicated ThreadPoolExecutor(4) for broker REST — default pool stays free.
+- Pre-flight `is_rate_limited()` check: skip thread dispatch entirely when
+  429 cooldown active; serve stale cache inline.
+- 3s stagger between books in scheduler loop (19 × 3s ≈ 57s, fits 60s cycle).
+- CHAIN_TTL_SECS bumped 120 → 180.
+- Watchdog + session-unexp reset `_reconnect_attempts = 0` before triggering
+  reconnect — prevents permanent exhaustion of reconnect budget.
+- `clear_basis()` on CandleBuilder: resets _last_ltp/_last_ts on WS connect
+  so post-reconnect ticks aren't rejected by the jump-limit guard.
+- `add_on_connect_callback` on MarketFeed: fires on every WS connect;
+  autotrender wires `_candles.clear_basis` through it.
+- Verify: pm2 restarts flat, stale-tick rejections near zero, LTP streaming
+  continuous through watchdog reconnects.

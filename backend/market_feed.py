@@ -58,6 +58,7 @@ class MarketFeed:
         self._session_expired       = False
 
         self._reconnect_callback:  Callable | None  = None
+        self._on_connect_callbacks: list[Callable]  = []
         self._last_close_time:     float            = 0.0
         self._reconnect_attempts:  int              = 0
         self._needs_relogin:       bool             = False
@@ -104,6 +105,15 @@ class MarketFeed:
 
     def set_reconnect_callback(self, callback: Callable):
         self._reconnect_callback = callback
+
+    def add_on_connect_callback(self, callback: Callable):
+        """Register a callback fired when the SFeed WS (re)connects.
+
+        Use to reset stale-tick baselines in downstream consumers so the
+        first tick after a reconnect isn't wrongly rejected.
+        """
+        if callback not in self._on_connect_callbacks:
+            self._on_connect_callbacks.append(callback)
 
     def add_order_callback(self, callback: Callable):
         if callback not in self._order_callbacks:
@@ -181,6 +191,14 @@ class MarketFeed:
                     self._sfeed_ws = ws
                     self._last_close_time = 0.0
                     self._reconnect_attempts = 0
+
+                    # Notify downstream consumers (e.g. candle_builder) that
+                    # the WS reconnected so they can reset stale baselines.
+                    for cb in self._on_connect_callbacks:
+                        try:
+                            cb()
+                        except Exception:
+                            log.exception("on-connect callback failed")
                     
                     # Flush pending subscriptions
                     tokens_to_sub = []
@@ -545,6 +563,7 @@ class MarketFeed:
                 self._session_expired = False
                 self._needs_relogin = True
                 self._last_close_time = time.time()
+                self._reconnect_attempts = 0  # fresh day, fresh budget
                 self._trigger_reconnect()
                 continue
 
@@ -577,6 +596,11 @@ class MarketFeed:
                 log.warning("No ticks for %.0fs — triggering full reconnect", elapsed)
                 self._last_close_time = time.time()
                 self._flush_tick_buffer()
+                # Reset reconnect budget: the watchdog is recreating tasks
+                # from scratch, so the counter must not carry stale failures
+                # from a previous cycle (which would permanently exhaust the
+                # MAX_RECONNECT_ATTEMPTS budget).
+                self._reconnect_attempts = 0
                 
                 # Restart WS
                 if self._sfeed_task: self._sfeed_task.cancel()
