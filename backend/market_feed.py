@@ -478,12 +478,15 @@ class MarketFeed:
     def feed_freshness(self) -> dict:
         """Per-symbol tick freshness for the dashboard health panel.
 
-        worst_age: max seconds since last tick among symbols that ever
-        ticked; stale: symbols with no tick in 120s or never ticked at all.
+        stale = a book that ticked and then went silent >120s (the real
+        feed-death signal). never_ticked = not open yet (pre-open, fresh
+        restart, dead instrument) — reported separately so it can never
+        drive a red bulb.
         """
         now = datetime.now(timezone.utc)
         worst = 0.0
-        stale: list[str] = []
+        stale: set[str] = set()
+        never: set[str] = set()
         for info in self._subscriptions.values():
             if not isinstance(info, dict):
                 continue
@@ -499,14 +502,15 @@ class MarketFeed:
                 except ValueError:
                     age = None
             if age is None:
-                stale.append(sym)
-            else:
-                worst = max(worst, age)
-                if age > 120:
-                    stale.append(sym)
+                never.add(sym)
+                continue
+            worst = max(worst, age)
+            if age > 120:
+                stale.add(sym)
         return {"worst_age_secs": round(worst, 1),
-                "stale_symbols": sorted(set(stale))[:10],
-                "stale_count": len(set(stale))}
+                "stale_symbols": sorted(stale)[:10], "stale_count": len(stale),
+                "never_symbols": sorted(never)[:10],
+                "never_ticked_count": len(never)}
 
     # ── Events ────────────────────────────────────────────────────────────────
 

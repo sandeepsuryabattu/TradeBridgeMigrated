@@ -150,13 +150,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (panel && panel.style.display !== 'none') renderHealthChecks();
     }, 10000);
     // engine-status runs sync pattern detection per book — poll it slowly,
-    // the scheduler flag changes at most once a day.
-    setInterval(() => {
-        fetch(`${API_BASE}/api/autotrender/engine-status`)
-            .then(r => r.ok ? r.json() : null)
-            .then(d => { healthState.schedulerRunning = d ? !!d.scheduler.running : null; })
-            .catch(() => { healthState.schedulerRunning = null; });
-    }, 60000);
+    // the scheduler flag changes at most once a day. One immediate fetch so
+    // the row is not yellow for the first minute after page load.
+    const pollScheduler = () => fetch(`${API_BASE}/api/autotrender/engine-status`)
+        .then(r => r.ok ? r.json() : null)
+        .then(d => { healthState.schedulerRunning = d ? !!d.scheduler.running : null; })
+        .catch(() => { healthState.schedulerRunning = null; });
+    pollScheduler();
+    setInterval(pollScheduler, 60000);
 });
 
 // ── Event Listeners ───────────────────────────────────────────────────────────
@@ -1273,20 +1274,25 @@ function getHealthChecks() {
     });
 
     // 5. Feed freshness — ALL subscribed books (was SENSEX-only).
-    // Server-side per-symbol tick ages: catches a partial WS subscription
-    // death (e.g. commodity legs) that the SENSEX-only check missed.
+    // stale = ticked then went silent (real feed death, e.g. Nov 2-3);
+    // never_ticked = pre-open / fresh restart, so it can only ever be
+    // informational — it must not paint the panel red at 9:00.
     const ff = healthState.feedFreshness;
     if (ff && typeof ff.stale_count !== 'undefined') {
-        const ffWarn = !inMarket;
+        const pending = ff.never_ticked_count || 0;
+        const ffWarn = !inMarket && ff.stale_count > 0;
         checks.push({
             label: 'Feed Freshness',
-            ok: ff.stale_count === 0 || ffWarn,
-            warn: ffWarn && ff.stale_count > 0,
-            detail: ffWarn
-                ? `Outside market hours (${ff.stale_count} silent)`
-                : (ff.stale_count === 0
-                    ? `All books live — worst ${ff.worst_age_secs}s`
-                    : `${ff.stale_count} stale: ${(ff.stale_symbols || []).join(', ')}`),
+            ok: ff.stale_count === 0 || !inMarket,
+            warn: ffWarn,
+            detail: ff.stale_count > 0
+                ? (ffWarn
+                    ? `Closed — ${ff.stale_count} silent since last print`
+                    : `${ff.stale_count} WENT SILENT: ${(ff.stale_symbols || []).join(', ')}`)
+                : (inMarket
+                    ? `All books live — worst ${ff.worst_age_secs}s` +
+                      (pending ? ` · ${pending} awaiting first tick` : '')
+                    : `Outside market hours${pending ? ` — ${pending} not subscribed yet` : ''}`),
         });
     } else {
         const sensexAge = healthState.lastSensexTick ? Math.floor((now - healthState.lastSensexTick) / 1000) : null;

@@ -362,7 +362,7 @@ def test_no_hint_prefers_symbol_nearest_expiry():
 
 
 def test_feed_freshness_flags_stale_books():
-    """Dashboard Feed Freshness source: per-symbol ages, never-ticked = stale."""
+    """Dashboard Feed Freshness source: only ticked-then-silent = stale."""
     from datetime import datetime, timezone, timedelta
     from backend.market_feed import MarketFeed
 
@@ -377,8 +377,22 @@ def test_feed_freshness_flags_stale_books():
     }
     out = feed.feed_freshness()
     assert out["worst_age_secs"] == 300.0
-    assert set(out["stale_symbols"]) == {"CRUDEOIL", "GOLDM"}
-    assert out["stale_count"] == 2
+    assert out["stale_symbols"] == ["CRUDEOIL"] and out["stale_count"] == 1
+    # never ticked is informational only — must not be counted stale
+    assert out["never_symbols"] == ["GOLDM"] and out["never_ticked_count"] == 1
+
+
+def test_feed_freshness_pre_open_is_not_stale():
+    """9:00 IST: subscribed but not yet printing → red bulb would be a lie."""
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    feed._subscriptions = {
+        str(i): {"symbol": f"S{i}", "last_update": ""} for i in range(19)
+    }
+    out = feed.feed_freshness()
+    assert out["stale_count"] == 0
+    assert out["never_ticked_count"] == 19
 
 
 def test_feed_freshness_all_live():
@@ -390,3 +404,4 @@ def test_feed_freshness_all_live():
     feed._subscriptions = {"A": {"symbol": "NIFTY", "last_update": iso}}
     out = feed.feed_freshness()
     assert out["stale_count"] == 0 and out["worst_age_secs"] < 60
+    assert out["never_ticked_count"] == 0
