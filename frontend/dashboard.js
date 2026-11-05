@@ -149,6 +149,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const panel = document.getElementById('health-panel');
         if (panel && panel.style.display !== 'none') renderHealthChecks();
     }, 10000);
+    // engine-status runs sync pattern detection per book — poll it slowly,
+    // the scheduler flag changes at most once a day.
+    setInterval(() => {
+        fetch(`${API_BASE}/api/autotrender/engine-status`)
+            .then(r => r.ok ? r.json() : null)
+            .then(d => { healthState.schedulerRunning = d ? !!d.scheduler.running : null; })
+            .catch(() => { healthState.schedulerRunning = null; });
+    }, 60000);
 });
 
 // ── Event Listeners ───────────────────────────────────────────────────────────
@@ -1185,6 +1193,8 @@ const healthState = {
     marketFeed: false,
     telegram: false,
     kotak: false,
+    feedFreshness: null,
+    schedulerRunning: null,
 };
 
 // NSE holidays fetched from Upstox — cached for the session
@@ -1262,18 +1272,35 @@ function getHealthChecks() {
         detail: healthState.marketFeed ? 'Running' : (inMarket ? 'Not running during market hours' : 'Off — outside market hours'),
     });
 
-    // 5. SENSEX LTP freshness (streams 9:00–15:35)
-    const sensexAge = healthState.lastSensexTick ? Math.floor((now - healthState.lastSensexTick) / 1000) : null;
-    const sensexOk = sensexAge !== null && sensexAge < 60;
-    const sensexWarn = !inMarket;
-    checks.push({
-        label: 'SENSEX Feed',
-        ok: sensexOk || sensexWarn,
-        warn: sensexWarn,
-        detail: sensexWarn
-            ? 'Outside market hours'
-            : (sensexAge === null ? 'No tick received yet' : (sensexOk ? `Live — last tick ${sensexAge}s ago` : `Stale — ${sensexAge}s ago`)),
-    });
+    // 5. Feed freshness — ALL subscribed books (was SENSEX-only).
+    // Server-side per-symbol tick ages: catches a partial WS subscription
+    // death (e.g. commodity legs) that the SENSEX-only check missed.
+    const ff = healthState.feedFreshness;
+    if (ff && typeof ff.stale_count !== 'undefined') {
+        const ffWarn = !inMarket;
+        checks.push({
+            label: 'Feed Freshness',
+            ok: ff.stale_count === 0 || ffWarn,
+            warn: ffWarn && ff.stale_count > 0,
+            detail: ffWarn
+                ? `Outside market hours (${ff.stale_count} silent)`
+                : (ff.stale_count === 0
+                    ? `All books live — worst ${ff.worst_age_secs}s`
+                    : `${ff.stale_count} stale: ${(ff.stale_symbols || []).join(', ')}`),
+        });
+    } else {
+        const sensexAge = healthState.lastSensexTick ? Math.floor((now - healthState.lastSensexTick) / 1000) : null;
+        const sensexOk = sensexAge !== null && sensexAge < 60;
+        const sensexWarn = !inMarket;
+        checks.push({
+            label: 'SENSEX Feed',
+            ok: sensexOk || sensexWarn,
+            warn: sensexWarn,
+            detail: sensexWarn
+                ? 'Outside market hours'
+                : (sensexAge === null ? 'No tick received yet' : (sensexOk ? `Live — last tick ${sensexAge}s ago` : `Stale — ${sensexAge}s ago`)),
+        });
+    }
 
     // 6. Instrument LTP
     const activeSignals = state.signals.filter(s =>
@@ -1295,9 +1322,11 @@ function getHealthChecks() {
                     : (instrOk ? `Live — last tick ${instrAge}s ago` : `Stale — ${instrAge}s ago`))),
     });
 
-    // 7. WS Heartbeat
+    // 7. WS Heartbeat — client pings every 5s. Background tabs throttle
+    // setInterval to ~1/min, so pong age is not a failure signal there:
+    // 20s when visible (4 missed pings), 120s when hidden.
     const pongAge = healthState.lastPong ? Math.floor((now - healthState.lastPong) / 1000) : null;
-    const pongOk = pongAge !== null && pongAge < 60;
+    const pongOk = pongAge !== null && pongAge < (document.hidden ? 120 : 20);
     checks.push({
         label: 'WS Heartbeat',
         ok: pongOk,
@@ -1316,15 +1345,27 @@ function getHealthChecks() {
             : (inMarket ? 'No signals received today' : 'No signals yet today'),
     });
 
-    // 9. Trade activity today
+    // 9. Trade activity today — was a dead gauge (ok hardcoded true)
     const todayTrades = state.trades.filter(t => (t.created_at || t.fill_time || '').slice(0, 10) === todayStr);
+    const quietDay = todaySignals.length === 0 && todayTrades.length === 0;
     checks.push({
         label: 'Trade Activity',
-        ok: true,
-        warn: false,
+        ok: todayTrades.length > 0 || !inMarket,
+        warn: todayTrades.length === 0 && inMarket,
         detail: todayTrades.length > 0
             ? `${todayTrades.length} trade(s) today — last at ${formatTime(todayTrades[0].created_at || todayTrades[0].fill_time)}`
-            : 'No trades today',
+            : (inMarket ? 'No trades during market hours' : (quietDay ? 'Quiet day — no signals or trades' : 'No trades today')),
+    });
+
+    // 9b. Engine scheduler — a dead loop means zero fires with every
+    // other bulb calm; nothing else on this panel detects it.
+    checks.push({
+        label: 'Engine Scheduler',
+        ok: healthState.schedulerRunning === true,
+        warn: healthState.schedulerRunning === null || healthState.schedulerRunning === undefined,
+        detail: (healthState.schedulerRunning === null || healthState.schedulerRunning === undefined)
+            ? 'Status not fetched yet'
+            : (healthState.schedulerRunning ? 'Running' : 'NOT RUNNING — no books being evaluated'),
     });
 
     // 10. Stop Trading flag
@@ -1837,6 +1878,7 @@ function updateStatusFromData(status) {
     updateBadge('badge-telegram', status.telegram);
     healthState.telegram = !!status.telegram;
     healthState.marketFeed = !!status.market_feed;
+    healthState.feedFreshness = status.feed_freshness || null;
     if (status.stop_trading != null) state.stopTrading = status.stop_trading;
 
     const kotak = status.kotak || {};

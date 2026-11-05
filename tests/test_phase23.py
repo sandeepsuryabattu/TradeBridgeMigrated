@@ -359,3 +359,34 @@ def test_no_hint_prefers_symbol_nearest_expiry():
     r = c.resolve({"kind": "OPT", "underlying": "NIFTY", "strike": "22450",
                    "option_type": "CE", "exchange_segment": "nse_fo"})
     assert r and r["trading_symbol"] == w_sym
+
+
+def test_feed_freshness_flags_stale_books():
+    """Dashboard Feed Freshness source: per-symbol ages, never-ticked = stale."""
+    from datetime import datetime, timezone, timedelta
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    now = datetime.now(timezone.utc)
+    iso = lambda s: (now - timedelta(seconds=s)).isoformat().replace("+00:00", "Z")
+    feed._subscriptions = {
+        "IDX:SENSEX": {"symbol": "SENSEX", "last_update": iso(5)},
+        "nse_fo|CRUDEOIL1DECCE": {"symbol": "CRUDEOIL", "last_update": iso(300)},
+        "nse_fo|GOLDM": {"symbol": "GOLDM", "last_update": ""},
+        "nse_fo|X": {},
+    }
+    out = feed.feed_freshness()
+    assert out["worst_age_secs"] == 300.0
+    assert set(out["stale_symbols"]) == {"CRUDEOIL", "GOLDM"}
+    assert out["stale_count"] == 2
+
+
+def test_feed_freshness_all_live():
+    from datetime import datetime, timezone, timedelta
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    iso = (datetime.now(timezone.utc) - timedelta(seconds=3)).isoformat().replace("+00:00", "Z")
+    feed._subscriptions = {"A": {"symbol": "NIFTY", "last_update": iso}}
+    out = feed.feed_freshness()
+    assert out["stale_count"] == 0 and out["worst_age_secs"] < 60

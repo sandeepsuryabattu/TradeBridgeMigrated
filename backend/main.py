@@ -877,6 +877,11 @@ async def get_status():
     status["telegram"]    = telegram.is_running
     status["ws_clients"]  = len(ws_manager.active)
     status["stop_trading"] = _stop_trading
+    try:
+        feed = getattr(manager, "market_feed", None)
+        status["feed_freshness"] = feed.feed_freshness() if feed else {}
+    except Exception:
+        log.exception("feed_freshness failed")
     return status
 
 

@@ -475,6 +475,39 @@ class MarketFeed:
     def get_all_ticks(self) -> dict:
         return dict(self._subscriptions)
 
+    def feed_freshness(self) -> dict:
+        """Per-symbol tick freshness for the dashboard health panel.
+
+        worst_age: max seconds since last tick among symbols that ever
+        ticked; stale: symbols with no tick in 120s or never ticked at all.
+        """
+        now = datetime.now(timezone.utc)
+        worst = 0.0
+        stale: list[str] = []
+        for info in self._subscriptions.values():
+            if not isinstance(info, dict):
+                continue
+            sym = str(info.get("symbol") or "")
+            if not sym:
+                continue
+            raw = info.get("last_update")
+            age = None
+            if raw:
+                try:
+                    dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                    age = max(0.0, (now - dt).total_seconds())
+                except ValueError:
+                    age = None
+            if age is None:
+                stale.append(sym)
+            else:
+                worst = max(worst, age)
+                if age > 120:
+                    stale.append(sym)
+        return {"worst_age_secs": round(worst, 1),
+                "stale_symbols": sorted(set(stale))[:10],
+                "stale_count": len(set(stale))}
+
     # ── Events ────────────────────────────────────────────────────────────────
 
     def _dispatch_order_event(self, payload: dict):

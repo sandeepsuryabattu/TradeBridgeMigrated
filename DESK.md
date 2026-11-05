@@ -100,3 +100,20 @@ permanently; stale-tick guard rejected 17,579 post-reconnect ticks.
   SENSEX strikes mixed). ticks.db comment corrected (validate_regime.py
   reads it; Aug 22–Oct 12 tape inside — do NOT delete blindly).
 - Deploy needed for effect: scripts/deploy.sh (comment + fix pending).
+
+## Observability 2026-11-06 — dashboard can now see real failures
+- MarketFeed.feed_freshness() → /api/status: per-book tick ages
+  (worst_age_secs, stale_symbols >120s/never). Health panel replaces the
+  SENSEX-only row with "Feed Freshness" over ALL subscribed books — this is
+  the check that would have caught Nov 2-3 (dead CRUDEOIL/GOLDM legs while
+  the API answered fine).
+- WS Heartbeat: client pings every 5s; window was 60s regardless of tab
+  state → now <20s visible, <120s when tab hidden (background tabs throttle
+  setInterval; false red while unobserved).
+- New "Engine Scheduler" bulb from engine-status scheduler.running (polled
+  60s — that endpoint runs sync detect per book). Dead loop = red instead
+  of 10 calm bulbs. "Trade Activity" no longer hardcoded ok:true.
+- deploy.sh health gate strengthened: asserts /api/health ok+market_feed and
+  scheduler.running, not just "is it JSON".
+- Known gap unchanged: watchdog still cannot see a zombie feed (health
+  returns ok:true with market_feed:false) — relies on in-process reconnect.

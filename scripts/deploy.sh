@@ -41,7 +41,8 @@ if [ "$IS_LOCAL" -eq 1 ]; then
 
     echo "=== health ==="
     sleep 45
-    curl -s -m 15 'http://127.0.0.1:8001/api/autotrender/engine-status' | "$PYBIN" -c 'import json,sys; json.load(sys.stdin); print("engine-status ok")'
+    curl -s -m 15 'http://127.0.0.1:8001/api/health' | "$PYBIN" -c 'import json,sys; d=json.load(sys.stdin); assert d.get("ok") and d.get("market_feed"), d; print("health ok: feed live")'
+    curl -s -m 15 'http://127.0.0.1:8001/api/autotrender/engine-status' | "$PYBIN" -c 'import json,sys; d=json.load(sys.stdin); assert d["scheduler"]["running"], d; print("engine-status ok: scheduler running")'
 else
     echo "=== push ==="
     git push origin main
@@ -51,6 +52,8 @@ else
     echo "=== health ==="
     sleep 45
     ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=no Mumbai-Bot \
-        "curl -s -m 15 'http://127.0.0.1:8001/api/autotrender/engine-status' | python3 -c 'import json,sys; json.load(sys.stdin); print(\"engine-status ok\")'"
+        "curl -s -m 15 'http://127.0.0.1:8001/api/health' | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get(\"ok\") and d.get(\"market_feed\"), d; print(\"health ok: feed live\")'"
+    ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=no Mumbai-Bot \
+        "curl -s -m 15 'http://127.0.0.1:8001/api/autotrender/engine-status' | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d[\"scheduler\"][\"running\"], d; print(\"engine-status ok: scheduler running\")'"
 fi
 echo "=== deployed ==="
