@@ -628,3 +628,41 @@ def test_reentry_bypass_cooldown_but_counts_cap(wired):
     res = asyncio.run(at.scheduler_tick(now=IST_10AM,
                                         builder=_reentry_builder()))
     assert res["reason"] != "cooldown", res  # re-entry jumps the queue
+
+
+def test_ingest_tags_signal_with_model_attribution(wired, monkeypatch):
+    # regression (2026-11-05): scheduler set record["model"] AFTER _ingest,
+    # so the forward-time tagging guard never saw it — every engine signal
+    # landed with model_version NULL. model_info must arrive before forward.
+    tagged = {}
+
+    async def _fake_update(signal_id, updates):
+        tagged[signal_id] = updates
+
+    wired.process_message = lambda text, sender="", timestamp="": asyncio.sleep(
+        0, result={"message_id": 9, "signal": {"id": 555}})
+    monkeypatch.setattr(at.db, "update_signal", _fake_update)
+    call = at.AutotrenderCallIn(strike=25800, entry_low=119.0, entry_high=121.0,
+                                stoploss=115.0, target=127.0)
+    rec = asyncio.run(at._ingest(
+        call, auto_forward=True,
+        model_info={"version": "at-models-v2", "score": 81.0}))
+    assert rec["model"]["version"] == "at-models-v2"
+    assert tagged[555]["model_version"] == "at-models-v2"
+    assert tagged[555]["model_score"] == 81.0
+
+
+def test_ingest_without_model_info_skips_tagging(wired, monkeypatch):
+    tagged = {}
+
+    async def _fake_update(signal_id, updates):
+        tagged[signal_id] = updates
+
+    wired.process_message = lambda text, sender="", timestamp="": asyncio.sleep(
+        0, result={"message_id": 9, "signal": {"id": 666}})
+    monkeypatch.setattr(at.db, "update_signal", _fake_update)
+    call = at.AutotrenderCallIn(strike=25800, entry_low=119.0, entry_high=121.0,
+                                stoploss=115.0, target=127.0)
+    rec = asyncio.run(at._ingest(call, auto_forward=True))
+    assert "model" not in rec
+    assert tagged == {}

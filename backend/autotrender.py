@@ -364,7 +364,8 @@ async def receive_call(call: AutotrenderCallIn) -> Dict[str, Any]:
     return {"status": "ok", "call": await _ingest(call, auto_forward=True)}
 
 
-async def _ingest(call: AutotrenderCallIn, auto_forward: bool = True) -> Dict[str, Any]:
+async def _ingest(call: AutotrenderCallIn, auto_forward: bool = True,
+                  model_info: Dict[str, Any] | None = None) -> Dict[str, Any]:
     """Shared store → message-mirror → (guarded) paper-forward path."""
     global _next_id
     record = call.dict()
@@ -373,6 +374,10 @@ async def _ingest(call: AutotrenderCallIn, auto_forward: bool = True) -> Dict[st
         "status": "received",
         "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     })
+    if model_info:
+        # must be set BEFORE forward: auto-forward tags the signal row
+        # from record["model"] (attribution bug fix 2026-11-05)
+        record["model"] = model_info
     _next_id += 1
     _calls.insert(0, record)
     del _calls[200:]  # cap memory
@@ -1569,12 +1574,12 @@ async def scheduler_tick(now: Optional[datetime] = None,
         log.exception("scheduler call validation failed")
         return {"action": "skip", "reason": "validation failed"}
 
-    record = await _ingest(model, auto_forward=True)
-    record["model"] = {"version": fused["version"], "score": fused["score"],
-                       "v1_score": fused_v1["score"],
-                       "direction": direction, "trend": trend,
-                       "trigger": trig["reason"], "positioning": pos,
-                       "volatility": vol, "v2": v2ctx}
+    model_info = {"version": fused["version"], "score": fused["score"],
+                  "v1_score": fused_v1["score"],
+                  "direction": direction, "trend": trend,
+                  "trigger": trig["reason"], "positioning": pos,
+                  "volatility": vol, "v2": v2ctx}
+    record = await _ingest(model, auto_forward=True, model_info=model_info)
     S["last_ts"], S["last_bias"] = ts, direction
     S["last_breakout"] = fresh_breakout
     if fresh_breakout:

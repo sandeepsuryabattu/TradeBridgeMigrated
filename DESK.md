@@ -88,3 +88,15 @@ permanently; stale-tick guard rejected 17,579 post-reconnect ticks.
   autotrender wires `_candles.clear_basis` through it.
 - Verify: pm2 restarts flat, stale-tick rejections near zero, LTP streaming
   continuous through watchdog reconnects.
+
+## Attribution fix 2026-11-05 — engine signals had model_version NULL
+- All 3,206 signal rows (incl. 131 Autotrender fires) had NULL
+  model_version/score: scheduler set record["model"] AFTER _ingest, so the
+  forward-time tagging guard never saw it. _ingest now takes model_info
+  BEFORE forwarding (autotrender.py). 2 regression tests added.
+- Impact: from the next deploy, engine-only P&L is queryable via
+  by_model grouping — needed for month-end "is the engine good enough"
+  review (Oct tape: 55.7% win, +9.6L, but CRUDEOIL PE = 1.06L of it;
+  SENSEX strikes mixed). ticks.db comment corrected (validate_regime.py
+  reads it; Aug 22–Oct 12 tape inside — do NOT delete blindly).
+- Deploy needed for effect: scripts/deploy.sh (comment + fix pending).

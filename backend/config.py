@@ -48,8 +48,9 @@ class Config:
     MAX_RISK_PER_TRADE = _float_env("MAX_RISK_PER_TRADE", 5000.0)
 
     # Tick persistence (ticks.db) — False by default. Live trading uses
-    # in-memory LTP only; ticks.db is write-only backtest data that nothing
-    # in the bot reads. Set SAVE_TICKS=1 only when backtesting.
+    # in-memory LTP only; the live bot never reads ticks.db. Offline
+    # backtesting tools read it (tools/validate_regime.py). Set
+    # SAVE_TICKS=1 only when backtesting; keep bounded (see DESK.md).
     SAVE_TICKS = os.getenv("SAVE_TICKS", "0") == "1"
 
     # Server
