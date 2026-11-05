@@ -465,3 +465,27 @@ def test_health_gate_requires_socket_only_in_market_hours():
     except AssertionError as e:
         failed = str(e)
     assert failed == "market is open but the Kotak socket is down"
+
+
+def test_get_status_carries_feed_fields_for_ws_init():
+    """WS `init` uses manager.get_status() directly — the feed fields must be
+    there, not bolted on by the /api/status route (regression 2026-11-06:
+    route-only injection meant reconnecting clients lost Feed Freshness)."""
+    from unittest.mock import MagicMock, patch
+    with patch("backend.trade_manager.KotakTrader"), \
+         patch("backend.trade_manager.MarketFeed"), \
+         patch("backend.trade_manager.PaperTrader"), \
+         patch("backend.trade_manager.RealTrader"), \
+         patch("backend.trade_manager.ContractMaster"):
+        from backend.trade_manager import TradeManager
+        tm = TradeManager()
+        fresh = {"worst_age_secs": 3.0, "stale_symbols": [], "stale_count": 0,
+                 "never_symbols": [], "never_ticked_count": 0}
+        tm.market_feed = MagicMock()
+        tm.market_feed.is_running = True
+        tm.market_feed.is_connected = False
+        tm.market_feed.feed_freshness.return_value = fresh
+        tm.kotak.get_status.return_value = {"authenticated": True}
+        st = tm.get_status()
+        assert st["feed_freshness"] == fresh
+        assert st["feed_connected"] is False

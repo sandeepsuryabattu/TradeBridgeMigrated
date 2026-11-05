@@ -738,6 +738,10 @@ class TradeManager:
             "kotak":        kotak_status,
             "market_feed":  self.market_feed.is_running,
             "feed_connected": self.market_feed.is_connected,
+            # lives here, not in the /api/status route, so the WS `init`
+            # payload carries it too — otherwise reconnecting clients lose
+            # the Feed Freshness row and fall back to SENSEX-only.
+            "feed_freshness": self.market_feed.feed_freshness(),
             "telegram":     True,   # overwritten by main.py with live value
             "paper_trader": self.paper_trader.get_pnl_summary(),
             "real_trader":  self.real_trader.get_pnl_summary(),

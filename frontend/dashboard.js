@@ -1195,6 +1195,7 @@ const healthState = {
     telegram: false,
     kotak: false,
     feedFreshness: null,
+    feedConnected: null,
     schedulerRunning: null,
 };
 
@@ -1277,7 +1278,9 @@ function getHealthChecks() {
             ? (conn ? 'Socket open'
                 : (inMarket ? 'SOCKET DOWN — task up, no Kotak connection'
                             : 'Socket closed (market off) — task up'))
-            : (healthState.marketFeed ? 'Running' : 'Off — outside market hours'),
+            : (healthState.marketFeed ? 'Task up — socket state unknown'
+                                      : (inMarket ? 'Feed task DOWN'
+                                                  : 'Off — outside market hours')),
     });
 
     // 5. Feed freshness — ALL subscribed books (was SENSEX-only).
@@ -1891,7 +1894,10 @@ function updateStatusFromData(status) {
     updateBadge('badge-telegram', status.telegram);
     healthState.telegram = !!status.telegram;
     healthState.marketFeed = !!status.market_feed;
-    healthState.feedFreshness = status.feed_freshness || null;
+    // Only overwrite when the payload carries the field: partial status
+    // payloads would otherwise downgrade these rows to their fallbacks.
+    if (status.feed_freshness) healthState.feedFreshness = status.feed_freshness;
+    if ('feed_connected' in status) healthState.feedConnected = !!status.feed_connected;
     if (status.stop_trading != null) state.stopTrading = status.stop_trading;
 
     const kotak = status.kotak || {};
