@@ -89,6 +89,17 @@ class MarketFeed:
         return self._running
 
     @property
+    def is_connected(self) -> bool:
+        """True only while the SFeed socket is actually open.
+
+        _sfeed_ws keeps a stale handle after the peer drops it (cleared only
+        when the task exits), and _running stays true across nightly
+        disconnects — so neither is a connection signal. Ask the socket.
+        """
+        ws = self._sfeed_ws
+        return bool(ws and getattr(ws, "is_connected", False))
+
+    @property
     def seconds_since_last_tick(self) -> float:
         """Seconds since the last LTP tick (inf if never received)."""
         if not self._last_tick_time:

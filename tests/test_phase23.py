@@ -405,3 +405,63 @@ def test_feed_freshness_all_live():
     out = feed.feed_freshness()
     assert out["stale_count"] == 0 and out["worst_age_secs"] < 60
     assert out["never_ticked_count"] == 0
+
+
+def test_market_feed_is_connected_reports_socket():
+    """is_running stays true across nightly socket drops — is_connected must not."""
+    from backend.market_feed import MarketFeed
+
+    class _Ws:
+        def __init__(self, up):
+            self.is_connected = up
+
+    feed = MarketFeed()
+    assert feed.is_connected is False                    # no socket at all
+    feed._sfeed_ws = object()                             # stale handle, no attr
+    assert feed.is_connected is False
+    feed._sfeed_ws = _Ws(False)                           # peer dropped it
+    assert feed.is_connected is False
+    feed._sfeed_ws = _Ws(True)
+    assert feed.is_connected is True
+
+
+def test_health_gate_requires_socket_only_in_market_hours():
+    import importlib.util
+    from datetime import datetime, timezone, timedelta
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "health_gate", Path(__file__).resolve().parents[1] / "scripts" / "health_gate.py")
+    hg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hg)
+
+    IST = timezone(timedelta(hours=5, minutes=30))
+    assert hg.market_hours(datetime(2026, 11, 6, 11, 0, tzinfo=IST)) is True
+    assert hg.market_hours(datetime(2026, 11, 6, 2, 50, tzinfo=IST)) is False
+    assert hg.market_hours(datetime(2026, 11, 8, 11, 0, tzinfo=IST)) is False  # Sunday
+
+    payloads = {
+        "/api/health": {"ok": True, "market_feed": True},
+        "/api/status": {"market_feed": True, "feed_connected": False},
+        "/api/autotrender/engine-status": {"scheduler": {"running": True}},
+    }
+    hg.get = lambda p: payloads[p]
+
+    class _Clock:
+        fixed = None
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fixed
+
+    _Clock.fixed = datetime(2026, 11, 6, 2, 50, tzinfo=IST)
+    hg.datetime = _Clock
+    assert hg.main() == 0                       # night: socket down is fine
+
+    _Clock.fixed = datetime(2026, 11, 6, 11, 0, tzinfo=IST)
+    failed = None
+    try:
+        hg.main()
+    except AssertionError as e:
+        failed = str(e)
+    assert failed == "market is open but the Kotak socket is down"

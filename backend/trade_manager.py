@@ -737,6 +737,7 @@ class TradeManager:
             "market_open":  self._is_market_open(),
             "kotak":        kotak_status,
             "market_feed":  self.market_feed.is_running,
+            "feed_connected": self.market_feed.is_connected,
             "telegram":     True,   # overwritten by main.py with live value
             "paper_trader": self.paper_trader.get_pnl_summary(),
             "real_trader":  self.real_trader.get_pnl_summary(),

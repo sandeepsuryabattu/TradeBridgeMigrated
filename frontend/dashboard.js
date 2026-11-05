@@ -1264,13 +1264,20 @@ function getHealthChecks() {
         detail: healthState.kotak ? 'Authenticated' : 'Not authenticated',
     });
 
-    // 4. Market Feed
-    const mfWarn = !inMarket && !healthState.marketFeed;
+    // 4. Market Feed — reports the actual Kotak socket, not the feed task.
+    // is_running stays true across nightly disconnects, so "Running" used
+    // to be a lie; feed_connected asks the websocket itself.
+    const conn = healthState.feedConnected;
+    const connKnown = conn !== null && conn !== undefined;
     checks.push({
         label: 'Market Feed',
-        ok: healthState.marketFeed || !inMarket,
-        warn: mfWarn,
-        detail: healthState.marketFeed ? 'Running' : (inMarket ? 'Not running during market hours' : 'Off — outside market hours'),
+        ok: (connKnown ? conn : healthState.marketFeed) || !inMarket,
+        warn: !inMarket && !(connKnown ? conn : healthState.marketFeed),
+        detail: connKnown
+            ? (conn ? 'Socket open'
+                : (inMarket ? 'SOCKET DOWN — task up, no Kotak connection'
+                            : 'Socket closed (market off) — task up'))
+            : (healthState.marketFeed ? 'Running' : 'Off — outside market hours'),
     });
 
     // 5. Feed freshness — ALL subscribed books (was SENSEX-only).

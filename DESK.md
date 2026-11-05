@@ -102,18 +102,28 @@ permanently; stale-tick guard rejected 17,579 post-reconnect ticks.
 - Deploy needed for effect: scripts/deploy.sh (comment + fix pending).
 
 ## Observability 2026-11-06 — dashboard can now see real failures
-- MarketFeed.feed_freshness() → /api/status: per-book tick ages
-  (worst_age_secs, stale_symbols >120s/never). Health panel replaces the
-  SENSEX-only row with "Feed Freshness" over ALL subscribed books — this is
-  the check that would have caught Nov 2-3 (dead CRUDEOIL/GOLDM legs while
-  the API answered fine).
+- MarketFeed.feed_freshness() → /api/status: per-symbol tick ages.
+  stale = ticked then silent >120s (real feed death) and the only thing
+  that can drive the bulb red; never_ticked = pre-open / fresh restart /
+  dead leg, informational only (otherwise every 9:00 session opens red).
+  Dashboard's SENSEX-only row became "Feed Freshness" over ALL
+  subscriptions — note that includes option legs, so a red row may name a
+  strike rather than one of the 19 books.
 - WS Heartbeat: client pings every 5s; window was 60s regardless of tab
   state → now <20s visible, <120s when tab hidden (background tabs throttle
   setInterval; false red while unobserved).
 - New "Engine Scheduler" bulb from engine-status scheduler.running (polled
   60s — that endpoint runs sync detect per book). Dead loop = red instead
   of 10 calm bulbs. "Trade Activity" no longer hardcoded ok:true.
-- deploy.sh health gate strengthened: asserts /api/health ok+market_feed and
-  scheduler.running, not just "is it JSON".
-- Known gap unchanged: watchdog still cannot see a zombie feed (health
-  returns ok:true with market_feed:false) — relies on in-process reconnect.
+- deploy.sh health gate strengthened → scripts/health_gate.py: asserts
+  /api/health ok, feed TASK running, scheduler running, and the Kotak
+  SOCKET open — but only during market hours (Kotak drops the feed
+  overnight by design, verified 02:05 IST disconnect).
+- Market Feed bulb now reports the socket, not the task:
+  MarketFeed.is_connected (asks SDK ws.is_connected) → /api/status
+  feed_connected. `is_running` stays true across disconnects and
+  /api/health's market_feed is mere object-existence — both were the
+  reason "Market Feed: Running" was true with the socket down.
+- Known gap: the watchdog kill-switch still cannot see a zombie feed —
+  /api/health is deliberately liveness-only. Detection of socket loss is
+  the dashboard (red during market hours) + in-process 150s reconnect.
