@@ -73,6 +73,10 @@ class MarketFeed:
 
         self._nse_holidays_cache:  set[str]         = set()
         self._nse_holidays_fetched_date: dt_date | None = None
+
+        # Live Market Status Cache (from NSE marketStatus API)
+        self._market_status_cache: dict[str, str]       = {}
+        self._market_status_fetched_ts: float           = 0.0
         
         # Async Tasks
         self._sfeed_task: asyncio.Task | None = None
@@ -494,7 +498,79 @@ class MarketFeed:
                     except Exception as e:
                         log.error(f"Error in order callback: {e}")
 
-    # ── Holiday helpers ───────────────────────────────────────────────────────
+    # ── Live Market Status & Holiday helpers ───────────────────────────────────
+
+    def _get_market_state(self) -> dict[str, str]:
+        """Fetch live exchange status (Capital Market, Commodity, etc.) from NSE API.
+        Cached for 60 seconds to avoid unnecessary network traffic.
+        """
+        now = time.time()
+        if (now - self._market_status_fetched_ts) < 60 and self._market_status_cache:
+            return self._market_status_cache
+
+        url = "https://www.nseindia.com/api/marketStatus"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read())
+            status_map = {}
+            for item in data.get("marketState", []):
+                mkt = item.get("market")
+                st = item.get("marketStatus")
+                if mkt and st:
+                    status_map[mkt.lower()] = st.lower()
+            if status_map:
+                self._market_status_cache = status_map
+                self._market_status_fetched_ts = now
+                return status_map
+        except Exception:
+            pass
+        return self._market_status_cache
+
+    def _is_active_market_open(self) -> bool:
+        """Check whether the market is open for our actively subscribed instruments.
+        Uses live NSE API if available; falls back to exchange trading hours.
+        """
+        now_dt = datetime.now(_IST)
+        today = now_dt.date()
+        now_time = now_dt.time()
+
+        # Collect subscribed segments
+        segments = set()
+        for sub in self._subscriptions.values():
+            seg = sub.get("exchange_segment")
+            if seg:
+                segments.add(seg.lower())
+        for idx in self._index_subs.values():
+            seg = idx.get("exchange_segment")
+            if seg:
+                segments.add(seg.lower())
+
+        has_commodity = any("mcx" in s for s in segments)
+        has_equity = any(s in ("nse_cm", "bse_cm", "nse_fo", "bse_fo") for s in segments) or not segments
+
+        # 1. Query live API status
+        mkt_state = self._get_market_state()
+        if mkt_state:
+            cap_open = mkt_state.get("capital market") == "open"
+            com_open = mkt_state.get("commodity") == "open"
+
+            if has_equity and cap_open:
+                return True
+            if has_commodity and com_open:
+                return True
+            return False
+
+        # 2. Fallback to standard market hours if API is unreachable
+        if self._is_market_holiday(today):
+            return False
+
+        if has_equity and dt_time(9, 15) <= now_time <= dt_time(15, 30):
+            return True
+        if has_commodity and dt_time(9, 0) <= now_time <= dt_time(23, 30):
+            return True
+
+        return False
 
     def _is_market_holiday(self, today: dt_date) -> bool:
         if today.weekday() >= 5:
@@ -540,30 +616,28 @@ class MarketFeed:
         while self._running:
             await asyncio.sleep(HEARTBEAT_INTERVAL)
 
-            today_ist = datetime.now(_IST).date()
-            if self._is_market_holiday(today_ist):
-                self._last_tick_time = time.time()
-                continue
+            # Check if active market is open via live API
+            market_open = self._is_active_market_open()
 
-            now_ist = datetime.now(_IST).time()
-
-            if not (_MARKET_OPEN <= now_ist <= _MARKET_CLOSE):
+            if not market_open:
                 if not self._session_expired:
                     self._session_expired = True
                     self._flush_tick_buffer()
-                    log.info("Session expired — WS shutdown until market opens")
-                    # Restarting tasks will cause them to wait
+                    log.info("Market closed for active segments — WS paused until market opens")
                     if self._sfeed_task: self._sfeed_task.cancel()
                     if self._orderfeed_task: self._orderfeed_task.cancel()
                     self._sfeed_task = self._loop.create_task(self._run_sfeed())
                     self._orderfeed_task = self._loop.create_task(self._run_orderfeed())
+                self._last_tick_time = time.time()  # prevent false stale-tick triggers while market is closed
                 continue
 
             if self._session_expired:
                 self._session_expired = False
                 self._needs_relogin = True
                 self._last_close_time = time.time()
-                self._reconnect_attempts = 0  # fresh day, fresh budget
+                self._last_tick_time = time.time()
+                self._reconnect_attempts = 0  # fresh session, fresh budget
+                log.info("Market opened — resuming live market feed")
                 self._trigger_reconnect()
                 continue
 

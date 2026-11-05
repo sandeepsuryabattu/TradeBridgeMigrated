@@ -684,8 +684,11 @@ class TradeManager:
         if self.kotak.is_authenticated:
             if (not force and self.contract_master.cache_fresh_today()
                     and self.contract_master.is_loaded):
-                log.info("Contract masters: same-day cache — skipping re-download")
-                return
+                if not self.contract_master._segments:
+                    self.contract_master.load_cached()
+                if len(self.contract_master._segments) >= len(self.contract_master.MULTI_SEGMENTS):
+                    log.info("Contract masters: same-day cache — skipping re-download")
+                    return
             try:
                 success = self.contract_master.download(self.kotak)
                 if success:

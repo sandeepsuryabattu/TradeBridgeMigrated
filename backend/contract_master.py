@@ -107,9 +107,59 @@ class ContractMaster:
         log.warning("Download failed and no contracts in memory — attempting CSV fallback")
         return self._load_from_csv()
 
+    @staticmethod
+    def _segment_file(seg: str) -> str:
+        return os.path.join(DATA_DIR, f"{seg}_contracts.csv")
+
+    def _save_segment_to_csv(self, seg: str, contracts: list[dict]):
+        """Save slimmed contracts for a segment to CSV on disk."""
+        if not contracts:
+            return
+        os.makedirs(DATA_DIR, exist_ok=True)
+        path = self._segment_file(seg)
+        try:
+            slimmed = self._slim(contracts)
+            if not slimmed:
+                return
+            keys = sorted({k for c in slimmed for k in c.keys()})
+            with open(path, "w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
+                writer.writeheader()
+                writer.writerows(slimmed)
+            log.info("Saved %d slimmed %s contracts to %s", len(slimmed), seg, path)
+        except Exception as e:
+            log.error("Failed to save %s contract master CSV: %s", seg, e)
+
+    def _load_single_segment_from_csv(self, seg: str) -> bool:
+        """Load a single cached segment from CSV on disk."""
+        path = self._segment_file(seg)
+        if not os.path.exists(path):
+            return False
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                contracts = self._slim(list(reader))
+            if contracts:
+                self._segments[seg] = contracts
+                log.info("Loaded %d %s contracts from cached CSV", len(contracts), seg)
+                return True
+        except Exception as e:
+            log.error("Failed to load cached %s contract master: %s", seg, e)
+        return False
+
+    def _load_segments_from_csv(self) -> dict[str, int]:
+        """Load cached multi-segment contracts from disk."""
+        loaded = {}
+        for seg in self.MULTI_SEGMENTS:
+            if self._load_single_segment_from_csv(seg):
+                loaded[seg] = len(self._segments[seg])
+        return loaded
+
     def load_cached(self) -> bool:
-        """Load contracts from the saved CSV file (called on startup before first live download)."""
-        return self._load_from_csv()
+        """Load contracts from saved CSV files for all segments on startup."""
+        sensex_ok = self._load_from_csv()
+        seg_counts = self._load_segments_from_csv()
+        return sensex_ok or bool(seg_counts)
 
     # ── Same-day download guard ──────────────────────────────────────────────
     # Restart storms (858 pm2 restarts on 2026-10-23) re-downloaded 4 scrip
@@ -127,7 +177,7 @@ class ContractMaster:
     def mark_cache_fresh(self) -> None:
         """Stamp today's download. Never raises."""
         try:
-            os.makedirs(os.path.dirname(MASTER_FILE), exist_ok=True)
+            os.makedirs(DATA_DIR, exist_ok=True)
             with open(MASTER_FILE + ".date", "w") as f:
                 f.write(date.today().isoformat())
         except OSError:
@@ -384,8 +434,7 @@ class ContractMaster:
         """Download scrip masters for every segment (BSE+NSE FO, NSE CM, MCX FO).
 
         Failures fall back per-segment: in-memory contracts are kept, else the
-        legacy SENSEX CSV fallback is attempted for bse_fo. Returns per-segment
-        success flags. Never raises.
+        saved segment CSV on disk is loaded. Returns per-segment success flags. Never raises.
         """
         results: dict[str, bool] = {}
         for seg in (segments or self.MULTI_SEGMENTS):
@@ -393,14 +442,20 @@ class ContractMaster:
                 result = kotak_client.client.scrip_master(exchange_segment=seg)
                 contracts = self._parse_scrip_master(result)
                 if contracts:
-                    self._segments[seg] = contracts
-                    log.info("Segment %s: %d contracts", seg, len(contracts))
+                    slimmed = self._slim(contracts)
+                    self._segments[seg] = slimmed
+                    self._save_segment_to_csv(seg, slimmed)
+                    log.info("Segment %s: %d contracts", seg, len(slimmed))
                     results[seg] = True
                 else:
-                    log.warning("Segment %s: empty master — keeping prior data", seg)
+                    log.warning("Segment %s: empty master — attempting disk cache", seg)
+                    if not self._segments.get(seg):
+                        self._load_single_segment_from_csv(seg)
                     results[seg] = bool(self._segments.get(seg))
             except Exception:
-                log.exception("Segment %s: download failed", seg)
+                log.exception("Segment %s: download failed — attempting disk cache", seg)
+                if not self._segments.get(seg):
+                    self._load_single_segment_from_csv(seg)
                 results[seg] = bool(self._segments.get(seg))
         if not self._segments.get("bse_fo") and not self._contracts:
             self._fallback_to_csv()
