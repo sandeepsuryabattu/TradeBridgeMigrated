@@ -33,9 +33,8 @@ def _closes(bars: List[Dict[str, Any]]) -> List[float]:
 
 
 def _session_vwap(bars: List[Dict[str, Any]]) -> Optional[float]:
-    num = sum(engine._num(b.get("c")) * engine._num(b.get("v")) for b in bars)
-    den = sum(engine._num(b.get("v")) for b in bars)
-    return (num / den) if den > 0 else None
+    """Exchange VWAP when the tape carries it, volume/tick-weighted else."""
+    return engine.session_vwap(bars)
 
 
 def classify(bars: List[Dict[str, Any]],

@@ -489,3 +489,25 @@ def test_get_status_carries_feed_fields_for_ws_init():
         st = tm.get_status()
         assert st["feed_freshness"] == fresh
         assert st["feed_connected"] is False
+
+
+def test_tick_handler_folds_volume_and_atm(monkeypatch):
+    """market_feed key names <-> autotrender handler coupling is silent."""
+    from backend import autotrender as at
+    from backend.candle_builder import CandleBuilder
+    monkeypatch.setattr(at, "_in_session", lambda sym: True)
+    monkeypatch.setattr(at, "_candles", CandleBuilder(timeframe_secs=60))
+    at._tick_handler("1", 1700.0, {"symbol": "HDFCBANK", "v": 50_000, "avg": 1698.0})
+    at._tick_handler("1", 1702.0, {"symbol": "HDFCBANK", "v": 62_000, "avg": 1700.5})
+    bar = at._candles.get_candles("HDFCBANK")[-1]
+    assert bar["q"] == 12_000
+    assert bar["atm"] == 1700.5
+
+
+def test_kotak_scrip_still_exposes_the_fields_we_read():
+    """Fails loudly if a neo_api_client upgrade renames the VWAP/volume fields."""
+    from neo_api_client.websocket.feed.models import SFeedIndex, SFeedScrip
+    assert {"volume_traded_today", "average_trade_price"} <= set(SFeedScrip.model_fields)
+    # Indices genuinely have neither — the fallback path must stay alive.
+    assert not ({"volume_traded_today", "average_trade_price"}
+                & set(SFeedIndex.model_fields))

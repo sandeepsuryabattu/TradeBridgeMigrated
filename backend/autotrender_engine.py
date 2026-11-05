@@ -67,6 +67,52 @@ def _last_defined(arr: List[Any]) -> Optional[float]:
     return None
 
 
+# Bars must be mostly real traded quantity before we abandon tick counts.
+MIN_Q_BARS = 5
+
+
+def exchange_vwap(candles: List[Dict[str, Any]]) -> Optional[float]:
+    """Exchange-computed session VWAP (SFeedScrip.average_trade_price).
+
+    Cumulative since the open, so a mid-session restart cannot corrupt it the
+    way it corrupts anything we integrate bar-by-bar. Indices carry no such
+    field — an index has no trades — so this returns None for those tapes.
+    """
+    for b in reversed(candles or []):
+        a = b.get("atm")
+        if isinstance(a, (int, float)) and a > 0:
+            return float(a)
+    return None
+
+
+def volume_weights(candles: List[Dict[str, Any]]) -> List[float]:
+    """Per-bar weights: traded quantity when the tape carries it, else ticks.
+
+    Never mixed — quantity and tick counts are different units, so a series is
+    all one or all the other. Under a mostly-real-volume window, bars whose
+    quantity is unknown weigh 0 (a minute we could not measure is not a
+    minute that happened twice).
+    """
+    bars = candles or []
+    qs = [b.get("q") if isinstance(b.get("q"), (int, float)) else None
+          for b in bars]
+    known = [x for x in qs if x is not None]
+    if len(known) >= MIN_Q_BARS and len(known) * 2 >= len(qs):
+        return [float(x) if x is not None else 0.0 for x in qs]
+    return [_num(b.get("v")) for b in bars]
+
+
+def session_vwap(candles: List[Dict[str, Any]]) -> Optional[float]:
+    """Session VWAP — the exchange's own number first, our integration second."""
+    vw = exchange_vwap(candles)
+    if vw is not None:
+        return vw
+    weights = volume_weights(candles)
+    num = sum(_num(b.get("c")) * w for b, w in zip(candles or [], weights))
+    den = sum(weights)
+    return (num / den) if den > 0 else None
+
+
 def rsi(closes: List[Any], period: int = 14) -> float:
     if not closes or len(closes) < period + 1:
         return 50.0
@@ -219,9 +265,9 @@ def detect(candles: List[Dict[str, Any]]) -> Dict[str, Any]:
     elif last_c < lowest_low:
         breakout = "LOW"
 
-    vols = [_num(b.get("v")) for b in window20]
+    vols = volume_weights(window20)
     avg20 = sum(vols) / len(vols)
-    vol_spike = avg20 > 0 and _num(last.get("v")) > 1.5 * avg20
+    vol_spike = avg20 > 0 and vols[-1] > 1.5 * avg20
 
     ema20_last = _last_defined(ema20)
     bias = "NEUTRAL"

@@ -301,6 +301,7 @@ class MarketFeed:
                                 "tk": idx_key,
                                 "ltp": float(getattr(message, "last_traded_price", 0) or 0),
                                 "v": 0,
+                                "avg": 0.0,
                                 "o": float(getattr(message, "open_price", 0) or 0),
                                 "h": float(getattr(message, "high_price", 0) or 0),
                                 "l": float(getattr(message, "low_price", 0) or 0),
@@ -317,6 +318,10 @@ class MarketFeed:
                                 "tk": str(getattr(message, "instrument_token", "")),
                                 "ltp": float(getattr(message, "last_traded_price", 0) or 0),
                                 "v": int(getattr(message, "volume_traded_today", 0) or 0),
+                                # Exchange-computed session VWAP, already in the
+                                # packet (SFeedScrip.average_trade_price). Indices
+                                # have no such field — see the index branch above.
+                                "avg": float(getattr(message, "average_trade_price", 0) or 0),
                                 "o": float(getattr(message, "open_price", 0) or 0),
                                 "h": float(getattr(message, "high_price", 0) or 0),
                                 "l": float(getattr(message, "low_price", 0) or 0),

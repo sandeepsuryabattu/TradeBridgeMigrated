@@ -45,15 +45,13 @@ STRADDLE_CRUSH_PCT = 5.0  # ATM straddle collapse beyond = premium crush veto
 
 
 def session_vwap(bars: List[Dict[str, Any]]) -> Optional[float]:
-    """Volume-weighted average price over the given bars (tick-count weights).
+    """Session VWAP.
 
-    Returns None when there is no volume (all v == 0).
+    Prefers the exchange's own average trade price (carried on scrip ticks);
+    falls back to quantity-weighted closes, then tick-count weights for
+    index tapes that have neither. Returns None with no usable weights.
     """
-    num = sum(engine._num(b.get("c")) * engine._num(b.get("v")) for b in (bars or []))
-    den = sum(engine._num(b.get("v")) for b in (bars or []))
-    if den <= 0:
-        return None
-    return num / den
+    return engine.session_vwap(bars)
 
 
 def trend_score(bars: List[Dict[str, Any]], vwap: Optional[float] = None) -> Dict[str, Any]:

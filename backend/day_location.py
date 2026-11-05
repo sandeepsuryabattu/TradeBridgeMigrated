@@ -18,6 +18,8 @@ Thresholds are seeds — retune from replay + paper attribution.
 """
 from typing import Any, Dict, List, Optional
 
+from . import autotrender_engine as engine
+
 IB_BARS = 60            # first-hour range = Initial Balance (1-min bars)
 READY_BARS = 65         # need IB complete + a little development to vote
 VALUE_FRAC = 0.70       # value area holds 70% of session volume (classic)
@@ -36,7 +38,7 @@ def _value_area(bars: List[Dict[str, Any]]) -> Optional[Dict[str, float]]:
     rows = [(max(_num(b.get("h")), _num(b.get("l"))) +
              min(_num(b.get("h")), _num(b.get("l"))) +
              _num(b.get("c"))) / 3.0 for b in bars]
-    vols = [_num(b.get("v")) for b in bars]
+    vols = engine.volume_weights(bars)
     total = sum(vols)
     if total <= 0 or not rows:
         return None

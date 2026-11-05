@@ -127,3 +127,37 @@ permanently; stale-tick guard rejected 17,579 post-reconnect ticks.
 - Known gap: the watchdog kill-switch still cannot see a zombie feed —
   /api/health is deliberately liveness-only. Detection of socket loss is
   the dashboard (red during market hours) + in-process 150s reconnect.
+
+## VWAP + bar volume from the API 2026-11-06
+
+Engine maths was weighting everything by tick counts (`v`) because
+candle_builder assumed the feed had no volume. It does: `SFeedScrip`
+carries `average_trade_price` (the exchange's own session VWAP),
+`volume_traded_today` (cumulative) and `total_traded_value` — decoded at
+neo_api_client/websocket/feed/protocol.py:303,356 on our level-4
+touch-line subs, then dropped by market_feed's tick whitelist. Verified
+against live bars: NIFTY ~110-570/min = tick counts, not lakhs of volume.
+
+- market_feed.py: scrip tick dict gains `avg`; index branch keeps `v`=0 /
+  `avg`=0 because SFeedIndex has neither field (an index has no trades).
+- candle_builder.update(…, volume, avg): bar gains `q` = traded quantity in
+  the bar (delta of the cumulative counter) and `atm` = last exchange VWAP
+  seen. `v` stays the tick count — never overwritten, the two are different
+  units. `q` is None when unknown (first tick after boot/reconnect, or the
+  cumulative counter went backwards at a session reset); a rebased bar's own
+  delta rides forward into the new bar. `q`/`atm` persist through restarts.
+- autotrender_engine: `exchange_vwap()` (last non-zero atm),
+  `volume_weights()` (quantity only if ≥MIN_Q_BARS=5 and ≥half the window
+  carry it, else tick counts — never mixed; unknown bars weigh 0),
+  `session_vwap()` = ATM → quantity → ticks. `detect()` vol_spike now reads
+  the same weights, so "volume spike" means volume on scrips.
+- Consumers untouched but now fed properly: at_models.session_vwap,
+  day_regime._session_vwap (vwap_side ±1, vwap_persist regime vote, reclaim,
+  recheck, exhaustion z), day_location._value_area (POC/VAH/VAL = volume
+  profile, not tick profile).
+- Effect by book: 14 equity + 3 commodity books get exchange-exact VWAP.
+  NIFTY/BANKNIFTY/SENSEX/INDIAVIX unchanged (tick weights) — nothing to take
+  from the API there. The index FUT option (real volume via NIFTY FUT) was
+  rejected: basis would mix two price scales into one fusion pass.
+- Not yet done (unaffected by this change): fixed-0.5-delta premium levels,
+  partial-bar chop veto, correlated witnesses counted as independent.

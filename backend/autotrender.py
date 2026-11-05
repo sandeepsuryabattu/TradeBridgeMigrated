@@ -166,7 +166,9 @@ def _tick_handler(token, ltp, tick):
     try:
         sym = (tick or {}).get("symbol", "")
         if sym and _in_session(sym):
-            _candles.update(sym, ltp)
+            _candles.update(sym, ltp,
+                            volume=(tick or {}).get("v"),
+                            avg=(tick or {}).get("avg"))
     except Exception:
         log.exception("autotrender tick handler failed")
 

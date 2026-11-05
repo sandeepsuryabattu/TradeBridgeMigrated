@@ -84,3 +84,44 @@ def test_option_call_parity():
         "side": "BUY CE", "strike": 100, "premium": 5, "entryLow": 4.9,
         "entryHigh": 5.1, "sl": 3.5, "tgt": 8, "lot": 75}
     assert eng.option_call_details(rows, 105, "NEUTRAL", 105, 102, 111)["side"] == "NO TRADE"
+
+
+# ── exchange VWAP / traded-quantity weights ─────────────────────────────────
+
+def _flat(n, **kw):
+    bars = [{"o": 100.0, "h": 100.6, "l": 99.4, "c": 100.0, "v": 10,
+             "q": None, "atm": None} for _ in range(n)]
+    bars[-1].update(kw)
+    return bars
+
+
+def test_exchange_vwap_wins_over_our_integration():
+    bars = _flat(30, c=140.0, atm=131.25)      # last bar carries the exchange ATM
+    assert eng.exchange_vwap(bars) == pytest.approx(131.25)
+    assert eng.session_vwap(bars) == pytest.approx(131.25)
+
+
+def test_session_vwap_falls_back_to_quantity_then_ticks():
+    bars = _flat(10)
+    bars[0] = {**bars[0], "c": 100.0, "q": 1000}
+    bars[1] = {**bars[1], "c": 200.0, "q": 3000}
+    # Only 2 bars have quantity -> below MIN_Q_BARS, so tick weights decide.
+    assert eng.session_vwap(bars) == pytest.approx(110.0)   # plain mean of closes
+    for i in range(6):
+        bars[i] = {**bars[i], "q": 1000}
+    bars[6] = {**bars[6], "q": 9000, "c": 180.0}
+    w = eng.volume_weights(bars)
+    assert w[0] == 1000 and w[-1] == 0.0      # unknown-volume bar weighs nothing
+    vw = eng.session_vwap(bars)
+    ticks = eng.session_vwap([{**b, "q": None} for b in bars])
+    assert vw != ticks                        # quantity path, not tick path
+    assert 100.0 < vw < 180.0
+
+
+def test_vol_spike_reads_quantity_not_ticks():
+    bars = _flat(25)
+    for i, b in enumerate(bars):
+        b["q"] = 1000
+    bars[-1]["q"] = 4000                       # 4x, ticks unchanged
+    assert eng.detect(bars)["vol_spike"] is True
+    assert eng.detect(_flat(25))["vol_spike"] is False

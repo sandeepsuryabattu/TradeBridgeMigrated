@@ -1,9 +1,13 @@
 """
 Candle builder — accumulates live Kotak LTP ticks into OHLC bars.
 
-Ticks carry LTP but no reliable per-tick volume, so `v` counts ticks in the
-bar (activity proxy). The engine's volume-spike check therefore means an
-activity spike — documented, not silent.
+Bar volume is dual-source by necessity. Scrip messages (equities, futures,
+option legs) carry `volume_traded_today` and `average_trade_price`, so bars
+get `q` = traded quantity in the bar and `atm` = the exchange's own session
+VWAP. Index messages carry neither (an index has no trades), so `v` counts
+ticks in the bar and stays the fallback weight for NIFTY/BANKNIFTY/SENSEX.
+`q` is None until a cumulative baseline is established for that bar — an
+unknown volume must never be recorded as zero volume.
 
 Closed bars persist to disk (JSON, atomic write) so a bot restart intraday
 reloads the same session instead of rewarming from zero. Bars older than
@@ -15,7 +19,7 @@ import logging
 import os
 import time
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 log = logging.getLogger(__name__)
 
@@ -62,18 +66,26 @@ class CandleBuilder:
         self._open: dict[str, dict] = {}
         self._last_ltp: dict[str, float] = {}
         self._last_ts: dict[str, float] = {}
+        self._cum_vol: dict[str, int] = {}
         self.rejected_ticks = 0
         self._persist_path = persist_path
         if persist_path:
             self._load()
 
-    def update(self, symbol: str, ltp: float, ts: Optional[float] = None) -> Optional[dict]:
+    def update(self, symbol: str, ltp: float, ts: Optional[float] = None,
+               volume: Optional[int] = None,
+               avg: Optional[float] = None) -> Optional[dict]:
         """Fold one tick into its bar. Returns the closed bar when one rolls over.
 
         Stale-tick guard: a tick jumping further than the symbol's limit
         from the last ACCEPTED tick is dropped (reconnect replays) and
         counted in `rejected_ticks`. A fresh bar opened after a long idle
         carries `"gap": True` so the engine can distrust its OHLC.
+
+        `volume` is the exchange's cumulative traded quantity today (not a
+        per-tick size), so the bar's quantity is the delta across the bar.
+        The first tick only establishes the baseline: no delta is knowable,
+        and a fabricated 0 would read as a genuinely dead minute.
         """
         sym = (symbol or "").upper().strip()
         if not sym or ltp is None or ltp <= 0:
@@ -96,6 +108,7 @@ class CandleBuilder:
                             sym, px, last)
                 return None
         self._last_ltp[sym] = px
+        qty, avg_px = self._volume_delta(sym, volume, avg)
         gap = False
         if prev_ts is not None and ts - prev_ts > _GAP_MULT * self.timeframe:
             gap = True
@@ -105,19 +118,46 @@ class CandleBuilder:
         if cur is None or cur["bucket"] != bucket:
             closed = None
             if cur is not None:
-                closed = {k: cur[k] for k in ("t", "o", "h", "l", "c", "v")}
+                closed = {k: cur[k]
+                          for k in ("t", "o", "h", "l", "c", "v", "q", "atm")}
                 self._closed.setdefault(sym, []).append(closed)
                 del self._closed[sym][:-self.max_bars]
                 self._save()
             self._open[sym] = {"bucket": bucket, "t": bucket, "o": px,
                                "h": px, "l": px, "c": px, "v": 1,
-                               "gap": gap}
+                               "q": qty, "atm": avg_px, "gap": gap}
             return closed
         cur["h"] = max(cur["h"], px)
         cur["l"] = min(cur["l"], px)
         cur["c"] = px
         cur["v"] += 1
+        if qty is not None:
+            cur["q"] = (cur["q"] or 0) + qty
+        if avg_px:
+            cur["atm"] = avg_px
         return None
+
+    def _volume_delta(self, sym: str, volume: Any, avg: Any):
+        """(traded quantity since the last tick, exchange session VWAP).
+
+        quantity is None when no baseline exists yet or the cumulative
+        counter went backwards (new session, reconnect to a different day).
+        """
+        qty: Optional[int] = None
+        try:
+            cv = int(volume or 0)
+        except (TypeError, ValueError):
+            cv = 0
+        if cv > 0:
+            prev = self._cum_vol.get(sym)
+            if prev is not None and cv >= prev:
+                qty = cv - prev
+            self._cum_vol[sym] = cv
+        try:
+            avg_px = float(avg or 0)
+        except (TypeError, ValueError):
+            avg_px = 0.0
+        return qty, (avg_px if avg_px > 0 else None)
 
     def _save(self) -> None:
         """Atomic JSON dump of recent closed bars. Never raises."""
@@ -156,7 +196,13 @@ class CandleBuilder:
                         t = float(b.get("t", 0))
                         row = {"t": t, "o": float(b["o"]), "h": float(b["h"]),
                                "l": float(b["l"]), "c": float(b["c"]),
-                               "v": int(b.get("v", 0))}
+                               "v": int(b.get("v", 0)),
+                               "q": (int(b["q"])
+                                     if isinstance(b.get("q"), (int, float))
+                                     else None),
+                               "atm": (float(b["atm"])
+                                       if isinstance(b.get("atm"), (int, float))
+                                       else None)}
                     except (KeyError, TypeError, ValueError):
                         continue
                     if t >= cutoff:
@@ -177,7 +223,8 @@ class CandleBuilder:
         bars = list(self._closed.get(sym, []))
         cur = self._open.get(sym)
         if cur is not None:
-            bars.append({k: cur[k] for k in ("t", "o", "h", "l", "c", "v")})
+            bars.append({k: cur[k] for k in ("t", "o", "h", "l", "c", "v",
+                                             "q", "atm")})
         return bars[-n:]
 
     def bar_count(self, symbol: str) -> int:
