@@ -192,6 +192,20 @@ Fixes:
   Expiry comes from the master row `pExpiryDate` (epoch), not
   `signals.expiry` — that column is Telegram free text ("5th nov EXPIRY",
   "00\n\n OCTOBER EXPIRY") and 3047/3213 rows are NULL.
+  LESSON, same day: that first deploy dropped FIVE LIVE legs
+  (NIFTY26NOV24450/24550CE, KOTAKBANK26NOV460PE, LT26NOV4000CE,
+  INFY26NOV1140CE) because the cached nse_fo master's `pExpiryDate` is
+  corrupt — 33,769 rows carry 1479911400 (2016-11-23) on contracts whose own
+  ref key says 23NOV26, i.e. that column is exactly 10 years stale. bse_fo,
+  mcx_fo and the sensex master are correct; nse_fo is not. `_expiry_passed`
+  now treats any date older than 400 days as unknown-and-subscribes: a
+  corrupt master must never orphan a live contract, and a silently dead leg
+  no longer matters because freshness is book-based. Verified against the
+  live master: all five legs now resolve to pruned=False. What the rule is
+  actually for is a FAILED daily refresh, where yesterday's file still lists
+  expired series with plausible epochs. Today's 8 dead legs needed no pruning
+  at all — the refreshed master has no `SENSEX26N05*` rows, so
+  `find_by_symbol` returned nothing and the existing code skipped them.
 - `feed_freshness()` now reports three signals instead of one:
   `stale_*` = books only (drives the bulb), `leg_stale_*` = silent option
   legs (informational), `frozen_*` = packets arriving but exchange

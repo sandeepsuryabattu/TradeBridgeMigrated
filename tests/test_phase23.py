@@ -515,6 +515,16 @@ def test_expired_legs_are_never_subscribed():
     assert feed.subscribe_instrument("T_text", "TATAMOTORS1CE", "nse_fo",
                                      expiry="5th nov EXPIRY") is True
     assert feed.subscribe_instrument("T_zero", "XYZ", "nse_fo", expiry="0") is True
+    # Live fire 2026-11-06: the cached nse_fo master stamps 2016-11-23 on
+    # Nov-2026 contracts (row ref key says 23NOV26). That is a corrupt column,
+    # not an expiry, and must never take a live leg off the tape.
+    assert feed.subscribe_instrument("T_bad", "INFY26NOV1140CE", "nse_fo",
+                                     expiry="1479911400") is True
+    assert feed.subscribe_instrument("T_bad2", "NIFTY26NOV24450CE", "nse_fo",
+                                     expiry=1485354600) is True
+    assert "T_bad" in feed._subscriptions and "T_bad2" in feed._subscriptions
+    # A genuinely expired BSE weekly (yesterday) is still pruned
+    assert MarketFeed._expiry_passed(str(int(past))) is True
 
 
 def test_expiry_of_reads_the_contract_row():

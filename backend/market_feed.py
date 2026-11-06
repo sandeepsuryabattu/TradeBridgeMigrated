@@ -13,7 +13,7 @@ import re
 import urllib.request
 import json
 from typing import Callable
-from datetime import datetime, timezone, time as dt_time, date as dt_date
+from datetime import datetime, timezone, time as dt_time, date as dt_date, timedelta
 from zoneinfo import ZoneInfo
 import time
 
@@ -460,12 +460,21 @@ class MarketFeed:
             log.info("Queued subscription for %s (%s)", symbol, token_str)
         return True
 
+    # A real expiry can only be a few weeks in the past. Anything older is a
+    # data defect, not an expired contract: the cached nse_fo master carries
+    # 1479911400 (2016-11-23) on rows whose own ref key says 23NOV26, i.e. the
+    # epoch column is exactly 10 years stale for every NSE F&O strike. Trusting
+    # it unsubscribed five live Nov-2026 legs on 2026-11-06.
+    _EXPLAUSIBLE_AGE_DAYS = 400
+
     @staticmethod
     def _expiry_passed(expiry) -> bool:
-        """True only when the expiry is unambiguously before today (IST).
+        """True only when the expiry is unambiguously a recently-past date.
 
-        Unknown/unparseable values subscribe as before: a frozen contract
-        master must not silently unsubscribe the desk's own positions.
+        Unknown, unparseable, or implausibly old values subscribe as before: a
+        corrupt contract master must never orphan a live contract — that
+        failure mode is worse than a silent leg in the registry, which the
+        book-level freshness check already refuses to blame.
         """
         if expiry in (None, "", 0):
             return False
@@ -492,7 +501,12 @@ class MarketFeed:
                             continue
         except (ValueError, OSError, OverflowError):
             return False
-        return exp_d is not None and exp_d < datetime.now(_IST).date()
+        if exp_d is None:
+            return False
+        today = datetime.now(_IST).date()
+        if (today - exp_d).days > MarketFeed._EXPLAUSIBLE_AGE_DAYS:
+            return False
+        return exp_d < today
 
     def subscribe_index(self, token: str, symbol: str):
         self.subscribe_instrument(token, symbol, exchange_segment="bse_cm")
