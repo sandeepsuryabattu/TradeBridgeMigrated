@@ -282,3 +282,19 @@ the next such hang self-documenting, add
 `faulthandler.register(signal.SIGUSR1)` at startup — dumps all Python stacks to
 the log on `kill -USR1` without killing the process and without installing
 anything.
+
+## Instrument LTP row counted open positions as inactive 2026-11-06
+
+The amber bulb at 12:07 IST was not the feed: every feed row was green and the
+only warn was "Instrument LTP — No active signals to track", while a KOTAKBANK
+leg was open with a live LTP. `getHealthChecks()` built `activeSignals` by
+excluding `trade_status` in `['filled','closed','expired','replaced','cancelled',
+'stopped']`, but `filled` is stamped client-side the instant an order fills
+(dashboard.js:499) and is never persisted — the DB still had `trade_status =
+NULL` on all 20 of today's signals, 11 of them `valid`. So after 10 fills the
+browser had excluded every signal it was tracking. Backwards: a filled signal
+is the one whose tape matters, because the SL/targets depend on it.
+
+Fix: `filled` removed from the exclusion list (terminal states only). Expect
+more amber during live sessions now — a genuinely stale instrument tape with an
+open position correctly turns this row amber, which it previously masked.

@@ -1333,9 +1333,13 @@ function getHealthChecks() {
     }
 
     // 6. Instrument LTP
+    // 'filled' stays tracked: it is stamped locally the moment an order fills
+    // (and never persisted), so excluding it dropped every open position from
+    // the row and read "No active signals to track" while a held leg's tape was
+    // the thing the SL/targets actually depend on. Only terminal states end it.
     const activeSignals = state.signals.filter(s =>
         s.status === 'valid' &&
-        !['filled', 'closed', 'expired', 'replaced', 'cancelled', 'stopped'].includes(s.trade_status || '')
+        !['closed', 'expired', 'replaced', 'cancelled', 'stopped'].includes(s.trade_status || '')
     );
     const instrAge = healthState.lastInstrumentTick ? Math.floor((now - healthState.lastInstrumentTick) / 1000) : null;
     const instrOk = instrAge !== null && instrAge < 60;
