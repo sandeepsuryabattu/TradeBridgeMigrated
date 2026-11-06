@@ -333,3 +333,33 @@ keeps the name the unrouted-SENSEX fallback at market_feed.py:301 assumes.
 Verified before removing: the only key-based reader anywhere is
 `IDX:INDIAVIX` (autotrender.py:1460); market_feed.py:251 matches the `IDX:`
 prefix and the WS broadcast keys on token/symbol.
+
+## Book-scoped tick clock for the watchdog and the SL-gap alert 2026-11-06
+
+The two remaining global-clock consumers now judge books, matching
+`feed_freshness()`:
+
+- `MarketFeed._last_book_tick_time` + `seconds_since_last_book_tick`, advanced
+  in `_process_tick` only when `_is_option_leg(info)` is False — so spot,
+  front-month futures and `IDX:*` packets count, option legs do not. `inf`
+  until the first book packet means "not yet measurable", never "dead": the
+  watchdog's elapsed check reads 0 in that state so it cannot reconnect-storm
+  at the open.
+- Watchdog (`HEARTBEAT_STALE_THRESHOLD=60` → full reconnect) fires on the book
+  clock. All three places that reset `_last_tick_time` (market closed, session
+  expired, post-reconnect) now reset both — missing the third would have
+  re-read the same dead age every pass and storm reconnects.
+- `real_trader.check_feed_health()` (main.py:445, every 10s) reads the book
+  clock and says "no book ticks" in the log/alert. Before, ANY token's packet
+  kept it quiet: an NSE-only death masked by MCX/BSE legs suppressed the
+  "SL unprotected" alert while real positions were open.
+
+Deliberate non-change: this is NOT per-held-leg. A silent illiquid weekly is
+normal (that is what `leg_stale_*` reports, informationally) and alerting "SL
+unprotected" on it would have recreated exactly the noise the book/leg split
+removed. The gap it leaves — no packet for the specific contract we hold while
+books stay alive — is real but is a separate signal; do not "fix" it by
+pointing this alert back at legs.
+
+Tests: `test_book_clock_ignores_option_legs`,
+`test_index_packets_count_as_books`, `test_stale_feed_alert_uses_the_book_clock`.

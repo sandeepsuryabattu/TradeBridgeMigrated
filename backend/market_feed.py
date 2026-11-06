@@ -78,6 +78,10 @@ class MarketFeed:
         self._loop:                asyncio.AbstractEventLoop | None = None
         self._pending_subs:        list[dict]       = []
         self._last_tick_time:      float            = 0.0
+        # Book-scoped twin: advanced only by spot/index/futures packets. An
+        # illiquid option leg (or an expired series still in the registry) can
+        # keep the global clock green while every book we trade is dead.
+        self._last_book_tick_time: float            = 0.0
         self._started_once         = False
         self._session_expired       = False
 
@@ -129,6 +133,18 @@ class MarketFeed:
         if not self._last_tick_time:
             return float("inf")
         return time.time() - self._last_tick_time
+
+    @property
+    def seconds_since_last_book_tick(self) -> float:
+        """Seconds since the last BOOK (spot/index/front-month futures) tick.
+
+        inf until the first book packet of the session: pre-open there is
+        nothing to judge, and callers must treat inf as "not yet measurable",
+        never as "dead".
+        """
+        if not self._last_book_tick_time:
+            return float("inf")
+        return time.time() - self._last_book_tick_time
 
     def add_tick_callback(self, callback: Callable):
         if callback not in self._tick_callbacks:
@@ -826,14 +842,16 @@ class MarketFeed:
                     if self._orderfeed_task: self._orderfeed_task.cancel()
                     self._sfeed_task = self._loop.create_task(self._run_sfeed())
                     self._orderfeed_task = self._loop.create_task(self._run_orderfeed())
-                self._last_tick_time = time.time()  # prevent false stale-tick triggers while market is closed
+                # Paused while closed: both clocks must not age out, or the
+                # stale check fires the moment the market reopens.
+                self._last_tick_time = self._last_book_tick_time = time.time()
                 continue
 
             if self._session_expired:
                 self._session_expired = False
                 self._needs_relogin = True
                 self._last_close_time = time.time()
-                self._last_tick_time = time.time()
+                self._last_tick_time = self._last_book_tick_time = time.time()
                 self._reconnect_attempts = 0  # fresh session, fresh budget
                 log.info("Market opened — resuming live market feed")
                 self._trigger_reconnect()
@@ -863,9 +881,15 @@ class MarketFeed:
                     except Exception:
                         log.exception("Watchdog index re-subscribe failed")
 
-            elapsed = time.time() - self._last_tick_time
+            # Judge the books, not the tape at large: a socket that still
+            # prints only option legs is not healthy. Before the first book
+            # packet of the session there is nothing to judge, so elapsed is 0
+            # and the reconnect never fires on an unmeasurable clock.
+            elapsed = (time.time() - self._last_book_tick_time
+                       if self._last_book_tick_time else 0.0)
             if elapsed > HEARTBEAT_STALE_THRESHOLD:
-                log.warning("No ticks for %.0fs — triggering full reconnect", elapsed)
+                log.warning("No book ticks for %.0fs — triggering full reconnect",
+                            elapsed)
                 self._last_close_time = time.time()
                 self._flush_tick_buffer()
                 # Reset reconnect budget: the watchdog is recreating tasks
@@ -883,7 +907,9 @@ class MarketFeed:
                 await asyncio.sleep(RECONNECT_WAIT_S)
                 if not self._sfeed_ws:
                     self._trigger_reconnect()
-                self._last_tick_time = time.time()
+                # Both clocks restart, or the next pass re-reads the same dead
+                # book age and reconnect-storms every HEARTBEAT_INTERVAL.
+                self._last_tick_time = self._last_book_tick_time = time.time()
 
     # ── Tick Processing ───────────────────────────────────────────────────────
 
@@ -896,8 +922,11 @@ class MarketFeed:
             return
 
         if ltp > 0:
-            self._subscriptions[token]["ltp"]    = ltp
-            self._last_tick_time                 = time.time()
+            info = self._subscriptions[token]
+            info["ltp"] = ltp
+            self._last_tick_time = time.time()
+            if not _is_option_leg(info):
+                self._last_book_tick_time = self._last_tick_time
 
         self._subscriptions[token]["last_update"] = (
             datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")

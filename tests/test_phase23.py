@@ -666,3 +666,66 @@ def test_index_routing_prefers_the_arriving_exchange():
 def test_sfeed_index_carries_the_exchange_we_route_on():
     from neo_api_client.websocket.feed.models import SFeedIndex
     assert "exchange_segment" in SFeedIndex.model_fields
+
+
+def _split_feed():
+    """Feed with one book and one option leg registered."""
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    feed._subscriptions = {
+        "1001": {"symbol": "NIFTY", "exchange_segment": "nse_cm", "ltp": 0,
+                 "last_update": None},
+        "2002": {"symbol": "NIFTY26NOV24500CE", "exchange_segment": "nse_fo",
+                 "ltp": 0, "last_update": None},
+    }
+    return feed
+
+
+def test_book_clock_ignores_option_legs():
+    """The watchdog and the SL-gap alert judge books, so a leg packet must
+    not age the book clock down."""
+    feed = _split_feed()
+    assert feed.seconds_since_last_book_tick == float("inf")
+    assert feed.seconds_since_last_tick == float("inf")
+
+    feed._process_tick({"tk": "2002", "ltp": 55.0})
+    assert feed.seconds_since_last_tick < 5          # global moved...
+    assert feed.seconds_since_last_book_tick == float("inf")  # ...book did not
+
+    feed._process_tick({"tk": "1001", "ltp": 24500.0})
+    assert feed.seconds_since_last_book_tick < 5
+
+
+def test_index_packets_count_as_books():
+    """IDX:* entries are spot/index data, never legs — they must keep the
+    book clock alive or a quiet derivatives tape looks like a dead feed."""
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    feed.subscribe_index_name(key="SENSEX", name="SENSEX", exchange_segment="bse_cm")
+    feed._process_tick({"tk": "IDX:SENSEX", "ltp": 80199.33})
+    assert feed.seconds_since_last_book_tick < 5
+
+
+def test_stale_feed_alert_uses_the_book_clock():
+    """check_feed_health must fire on a dead session even while legs print,
+    and must not fire on an illiquid silent leg alone."""
+    import asyncio
+    from backend.real_trader import RealTrader
+
+    feed = _split_feed()
+    feed._process_tick({"tk": "2002", "ltp": 55.0})   # legs alive, books dead
+    trader = RealTrader.__new__(RealTrader)
+    trader.market_feed = feed
+    trader._open_positions = [{"status": "open", "trading_symbol": "X"}]
+    trader._ws_broadcast = None
+    trader._broadcast = lambda *a, **k: asyncio.sleep(0)
+    out = asyncio.get_event_loop_policy().new_event_loop().run_until_complete(
+        trader.check_feed_health(stale_threshold_s=90.0))
+    assert out["status"] == "stale", out
+
+    feed._process_tick({"tk": "1001", "ltp": 24500.0})
+    out = asyncio.get_event_loop_policy().new_event_loop().run_until_complete(
+        trader.check_feed_health(stale_threshold_s=90.0))
+    assert out["status"] == "ok", out

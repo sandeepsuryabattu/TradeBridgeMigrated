@@ -179,7 +179,7 @@ class RealTrader:
         self._active_mode = fn
 
     async def check_feed_health(self, stale_threshold_s: float = 90.0) -> dict:
-        """Software-SL gap guard: alert when ticks stop with open real positions.
+        """Software-SL gap guard: alert when BOOK ticks stop with open positions.
 
         Software SL only fires on ticks — a dead feed leaves positions
         unprotected. This surfaces a critical `order_alert` via WS so the
@@ -194,18 +194,24 @@ class RealTrader:
         feed = self.market_feed
         if feed is None:
             return {"status": "ok", "open": len(open_pos)}
-        stale_s = feed.seconds_since_last_tick if hasattr(feed, "seconds_since_last_tick") else float("inf")
+        # Book-scoped, like the watchdog: the question is "is the exchange
+        # still printing the spot/futures we price off", not "did any token at
+        # all arrive". A silent illiquid held weekly leg is normal and is
+        # reported as leg_stale_* — it must not mask a dead session, and on its
+        # own it must not fire this alert.
+        stale_s = getattr(feed, "seconds_since_last_book_tick",
+                          getattr(feed, "seconds_since_last_tick", float("inf")))
         if stale_s < stale_threshold_s:
             return {"status": "ok", "open": len(open_pos), "stale_s": round(stale_s, 1)}
         log.error(
-            "STALE-FEED: no ticks for %.0fs with %d REAL positions open — "
+            "STALE-FEED: no book ticks for %.0fs with %d REAL positions open — "
             "software SL is NOT protecting them. Check market feed!",
             stale_s, len(open_pos),
         )
         await self._broadcast("order_alert", {
             "level": "error",
             "message": (
-                f"⚠️ STALE FEED: no ticks for {stale_s:.0f}s with "
+                f"⚠️ STALE FEED: no book ticks for {stale_s:.0f}s with "
                 f"{len(open_pos)} real position(s) open — SL unprotected"
             ),
         })
