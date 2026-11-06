@@ -298,3 +298,28 @@ is the one whose tape matters, because the SL/targets depend on it.
 Fix: `filled` removed from the exclusion list (terminal states only). Expect
 more amber during live sessions now — a genuinely stale instrument tape with an
 open position correctly turns this row amber, which it previously masked.
+
+## Index routing keyed on name, not exchange 2026-11-06
+
+The panel's "1 awaiting first tick" was SENSEX subscribed twice —
+`subscribe_index_name()` with no args (main.py:571/794, default
+`exchange_segment="nse_cm"` → `IDX:SENSEX`) and again as `SENSEX-BSE` on
+`bse_cm`. The router in `_run_sfeed` matched on the index NAME and `break`ed on
+the first alias hit, i.e. insertion order, so every print landed in
+`IDX:SENSEX` and `IDX:SENSEX-BSE` could never be updated. No data was missing
+(`Index message arrived: name='SENSEX' token=3807228871 ltp=79979.45`, and the
+location layer was ready at 66 bars); it was a bookkeeping artifact that made a
+live book look dead.
+
+`_index_key_for(iname, exchange)` now prefers the registered entry whose
+`exchange_segment` matches the packet's, falling back to the first alias match
+so an unexpected segment can never leave an index unrouted. `SFeedIndex` does
+carry `exchange_segment` (set by `_decode_index`), asserted in
+`test_sfeed_index_carries_the_exchange_we_route_on` so a SDK rename fails the
+suite instead of silently reverting to name-only routing.
+
+The one-time index log now prints `exchange=` and dedups on (name, exchange),
+which tells us which segment actually delivers SENSEX. Step 2, once observed:
+delete the dead duplicate subscription so SENSEX is subscribed exactly once.
+Do NOT guess it — the `-BSE` subscription exists because numeric scrip tokens
+streamed empty pictures (SENSEX header stuck at 0, 2026-10-12).

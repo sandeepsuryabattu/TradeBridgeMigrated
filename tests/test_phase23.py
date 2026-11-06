@@ -642,3 +642,27 @@ def test_kotak_scrip_still_exposes_the_fields_we_read():
     # Indices genuinely have neither — the fallback path must stay alive.
     assert not ({"volume_traded_today", "average_trade_price"}
                 & set(SFeedIndex.model_fields))
+
+
+def test_index_routing_prefers_the_arriving_exchange():
+    """SENSEX is subscribed on two segments; name-only matching always landed
+    its prints in the first entry, so the second could never tick and the
+    freshness panel reported a live book as awaiting its first print."""
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    feed.subscribe_index_name()  # key SENSEX, default nse_cm
+    feed.subscribe_index_name(key="SENSEX-BSE", name="SENSEX", exchange_segment="bse_cm")
+    feed.subscribe_index_name(key="NIFTY", name="Nifty 50", symbol="NIFTY")
+
+    assert feed._index_key_for("SENSEX", "bse_cm") == "SENSEX-BSE"
+    assert feed._index_key_for("SENSEX", "nse_cm") == "SENSEX"
+    # Unknown segment must still route, exactly as before the fix.
+    assert feed._index_key_for("SENSEX", "") == "SENSEX"
+    assert feed._index_key_for("NIFTY50", "nse_cm") == "NIFTY"
+    assert feed._index_key_for("INDIA VIX", "nse_cm") is None
+
+
+def test_sfeed_index_carries_the_exchange_we_route_on():
+    from neo_api_client.websocket.feed.models import SFeedIndex
+    assert "exchange_segment" in SFeedIndex.model_fields

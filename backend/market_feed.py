@@ -281,36 +281,23 @@ class MarketFeed:
                         msg_type = getattr(message, "type", "")
                         if msg_type == "index":
                             iname = str(getattr(message, "name", "") or "")
+                            iex = str(getattr(message, "exchange_segment", "") or "").lower()
                             seen_idx = getattr(self, "_idx_names_logged", None)
                             if seen_idx is None:
                                 seen_idx = self._idx_names_logged = set()
-                            if iname not in seen_idx:
-                                seen_idx.add(iname)
+                            if (iname, iex) not in seen_idx:
+                                seen_idx.add((iname, iex))
                                 log.warning(
-                                    "Index message arrived: name=%r token=%s ltp=%s",
-                                    iname, getattr(message, "instrument_token", ""),
+                                    "Index message arrived: name=%r exchange=%s "
+                                    "token=%s ltp=%s",
+                                    iname, iex,
+                                    getattr(message, "instrument_token", ""),
                                     getattr(message, "last_traded_price", ""),
                                 )
                         if msg_type == "index":
                             iname = str(getattr(message, "name", "") or "").upper()
-                            idx_key = None
-                            # Feed names don't mirror our symbols ("Nifty Bank"
-                            # vs BANKNIFTY), so match on alias substrings.
-                            iname_flat = iname.replace(" ", "")
-                            _ALIASES = {
-                                # Distinctive-only: bare "NIFTY"/"BANK" would
-                                # misroute sibling indices sharing the words.
-                                "SENSEX": ("SENSEX",),
-                                "NIFTY": ("NIFTY50",),
-                                "BANKNIFTY": ("NIFTYBANK", "BANKNIFTY"),
-                                "FINNIFTY": ("FINSERVICE", "FINNIFTY"),
-                            }
-                            for key, info in self._index_subs.items():
-                                sym = str(info["symbol"]).upper().replace(" ", "")
-                                aliases = _ALIASES.get(sym, (sym,))
-                                if any(a in iname_flat or iname_flat in a for a in aliases):
-                                    idx_key = key
-                                    break
+                            idx_key = self._index_key_for(
+                                iname, str(getattr(message, "exchange_segment", "") or ""))
                             if idx_key is None and "SENSEX" in iname:
                                 idx_key = "IDX:SENSEX"
                                 self._subscriptions.setdefault(idx_key, {
@@ -510,6 +497,42 @@ class MarketFeed:
 
     def subscribe_index(self, token: str, symbol: str):
         self.subscribe_instrument(token, symbol, exchange_segment="bse_cm")
+
+    #: Feed names don't mirror our symbols ("Nifty Bank" vs BANKNIFTY), so
+    #: match on distinctive aliases; bare "NIFTY"/"BANK" would misroute
+    #: sibling indices sharing the words.
+    _IDX_ALIASES = {
+        "SENSEX": ("SENSEX",),
+        "NIFTY": ("NIFTY50",),
+        "BANKNIFTY": ("NIFTYBANK", "BANKNIFTY"),
+        "FINNIFTY": ("FINSERVICE", "FINNIFTY"),
+    }
+
+    def _index_key_for(self, iname: str, exchange: str):
+        """Registry key for an incoming index name, preferring the entry that
+        was subscribed on the exchange the packet actually arrived from.
+
+        Name-only matching used to `break` on the first alias hit, which is
+        insertion order: SENSEX is subscribed twice (nse_cm then bse_cm), so
+        every print landed in `IDX:SENSEX` and `IDX:SENSEX-BSE` could never be
+        updated — the freshness panel then reported a live book as awaiting
+        its first tick. Falls back to the first alias match when no registered
+        entry carries this exchange, so an unexpected segment can never leave
+        an index unrouted.
+        """
+        flat = str(iname or "").upper().replace(" ", "")
+        ex = str(exchange or "").lower()
+        first = None
+        for key, info in self._index_subs.items():
+            sym = str(info.get("symbol") or "").upper().replace(" ", "")
+            aliases = self._IDX_ALIASES.get(sym, (sym,))
+            if not sym or not any(a in flat or flat in a for a in aliases):
+                continue
+            if first is None:
+                first = key
+            if ex and str(info.get("exchange_segment") or "").lower() == ex:
+                return key
+        return first
 
     def subscribe_index_name(self, key: str = "SENSEX", name: str = "SENSEX",
                              symbol: str = "SENSEX", exchange_segment: str = "nse_cm"):
