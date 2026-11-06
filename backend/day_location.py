@@ -53,11 +53,17 @@ def _value_area(bars: List[Dict[str, Any]]) -> Optional[Dict[str, float]]:
     up, dn = poc_bin + 1, poc_bin - 1
     top, bottom = max(bins), min(bins)
     while area < total * VALUE_FRAC and (up <= top or dn >= bottom):
-        if bins.get(up, 0.0) >= bins.get(dn, 0.0):
-            area += bins.get(up, 0.0)
+        # An exhausted side reads -1 so it can never win the comparison: with a
+        # 0.0 tie the old code kept stepping `up` past `top` and froze `dn`,
+        # spinning the event loop at 100% CPU (bins are sparse, so gaps at 0.0
+        # are the normal case, not the edge case).
+        bu = bins.get(up, 0.0) if up <= top else -1.0
+        bd = bins.get(dn, 0.0) if dn >= bottom else -1.0
+        if bu >= bd:
+            area += max(bu, 0.0)
             up += 1
         else:
-            area += bins.get(dn, 0.0)
+            area += max(bd, 0.0)
             dn -= 1
     return {"poc": round(lo + (poc_bin + 0.5) * width, 2),
             "vah": round(lo + up * width, 2),

@@ -56,3 +56,35 @@ def test_value_area_holds_70pct_of_volume():
     assert loc["ready"] is True
     assert loc["val"] <= 100.0 <= loc["vah"], loc
     assert loc["location"] == "ABOVE_VALUE", loc
+
+
+def test_value_area_terminates_when_poc_is_top_and_below_is_a_gap():
+    """POC == the highest bin with an empty bin under it used to spin forever.
+
+    The walk compared `bins.get(up) >= bins.get(dn)`, both 0.0 across a gap, so
+    it kept stepping `up` past the top and never moved `dn`: a 100% CPU loop on
+    the event thread that starved HTTP and the tape. Volume here is 5 / 100 /
+    120 across three bins — the heaviest bin is the top one and holds only 53%
+    of the session, so the walk is forced to continue into the gap.
+    """
+    import signal
+
+    bars = ([_bar(100.0, v=1.0)] * 5
+            + [_bar(149.5, v=2.0)] * 50
+            + [_bar(199.0, v=12.0)] * 10)
+
+    def _abort(sig, frm):
+        raise AssertionError("_value_area never terminated")
+
+    old = signal.signal(signal.SIGALRM, _abort)
+    signal.alarm(5)
+    try:
+        loc = dl.locate(bars)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+    assert loc["poc"] == 199.5, loc
+    assert loc["val"] <= 149.5 <= loc["vah"], loc
+    assert loc["location"] == "IN_VALUE", loc
+

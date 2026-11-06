@@ -224,5 +224,61 @@ HDFCBANK atm=761.69 q=934,313; RELIANCE 1300.58/82,083; CRUDEOIL
 neither, so they keep tick weights, as designed).
 
 Still open: expiry of the front-month FUT a commodity book tracks is not
-pruned (resolve picks the nearest future month); `worst_age_secs` is now a
-book number, so anything reading it as "global worst" must be re-checked.
+pruned (resolve picks the nearest future month). `worst_age_secs` audited
+2026-11-06: its only consumer is dashboard.js's "All books live — worst Xs"
+branch, so the narrowed scope is correct and nothing else reads it.
+The real global tick clock is `_last_tick_time` /
+`seconds_since_last_tick`, and it has two live consumers that disagree with
+the book-level check: `real_trader.check_feed_health()` (main.py loop, 90s)
+alerts "SL unprotected" on ANY token's packet — an NSE-only death masked by
+MCX/BSE legs suppresses the alert for open positions; and market_feed's own
+watchdog (60s → full reconnect) fired 12 times in the 08:53–08:59 IST
+pre-open window while producing zero reconnects during market hours. Both
+should read a book-scoped clock (same `_is_option_leg` classifier).
+
+## Event-loop spin at ~10:20 IST: value-area walk 2026-11-06
+
+Symptom: after any restart in the 10:15+ window the process ran normally for
+1.5–3 minutes, then the main thread pinned exactly one core, logs froze, and
+`/health` stopped answering (`ss` showed the 8001 listen queue backed up at
+23). Reproduced three times (04:47, 04:52, 04:58 UTC). No packages were
+installed and no stack dump existed for either state — the evidence is
+`/proc`-only:
+
+- per-thread utime deltas over 5s: main thread `+500` (1.00 core), the other
+  12 threads `+0`, including the 13th thread that appears at hang time. The
+  extra thread is a marker, not the spinner.
+- `voluntary_ctxt_switches +0` over 5s while `nonvoluntary +25`: the loop made
+  **no** syscalls at all. That rules out a socket/epoll stall and rules out
+  `while True: await sleep(0)` (both would yield voluntarily) — it is pure
+  user-space compute on the event thread.
+
+Root cause: `_value_area()` in `backend/day_location.py` walked its volume bins
+with `if bins.get(up, 0.0) >= bins.get(dn, 0.0)`. `bins` is a sparse dict, so an
+empty bin reads 0.0, and 0.0 >= 0.0 takes the up-branch: once POC was the
+highest bin (`up > top`) with an empty bin below it, `up` incremented forever
+and `dn` never moved. Measured on the old loop: 6,913,142 iterations in 3s with
+`dn` frozen at 99. The `try/except` around `locate()` in autotrender.py:1391
+cannot catch it — a hang is not an exception.
+
+Why it looked intermittent and time-linked: `READY_BARS = 65`, so the value
+area is only computed once the session has 65 one-minute bars — 09:15 + 65 ≈
+10:20 IST. Before that the function returns early, which is why the morning was
+clean and every repro landed in the 10:15–10:30 window. Not caused by the
+freshness work; the 100-bin profile just crossed a gap.
+
+Fix: an exhausted side now reads -1 so it can never win the comparison, which
+forces exactly one pointer to move per iteration and bounds the walk at the bin
+count. Regression test
+`test_value_area_terminates_when_poc_is_top_and_below_is_a_gap` fails with an
+alarm if the loop stops terminating; 3,000 random sessions return in ≤0.45ms.
+
+Still open: only the `_value_area` walk was audited for unbounded loops. Other
+`while True` sites (main.py 317/436/460/604/676/1404, real_trader.py:1547,
+market_feed.py 223/387/791, kotak_trader.py:119, trade_manager.py:789,
+autotrender.py:1606) were reviewed only to confirm the heartbeat watchdog
+sleeps at the loop top (market_feed.py:791) and so cannot busy-loop. To make
+the next such hang self-documenting, add
+`faulthandler.register(signal.SIGUSR1)` at startup — dumps all Python stacks to
+the log on `kill -USR1` without killing the process and without installing
+anything.
