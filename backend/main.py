@@ -568,9 +568,12 @@ async def lifespan(app: FastAPI):
                 await asyncio.sleep(3)
                 # v3 indices channel (by name) — numeric scrip tokens stream
                 # empty pictures for indices (SENSEX header stuck at 0).
-                manager.market_feed.subscribe_index_name()
+                # SENSEX is a BSE index: it arrives with exchange=bse_cm, so it
+                # is subscribed there once. The old argument-less call added a
+                # second SENSEX entry on nse_cm that could never receive a
+                # packet, which the freshness panel reported as a dead book.
                 manager.market_feed.subscribe_index_name(
-                    key="SENSEX-BSE", name="SENSEX", exchange_segment="bse_cm")
+                    key="SENSEX", name="SENSEX", exchange_segment="bse_cm")
                 manager.market_feed.subscribe_index_name(
                     key="NIFTY", name="Nifty 50", symbol="NIFTY")
                 manager.market_feed.subscribe_index_name(
@@ -791,9 +794,8 @@ async def _restart_feed_with_resubscribe(reason: str):
         _tick_drain_task.append(new_task)
     await asyncio.sleep(3)
     # v3 indices channel (by name) — see note at auto-login site above.
-    manager.market_feed.subscribe_index_name()
     manager.market_feed.subscribe_index_name(
-        key="SENSEX-BSE", name="SENSEX", exchange_segment="bse_cm")
+        key="SENSEX", name="SENSEX", exchange_segment="bse_cm")
     manager.market_feed.subscribe_index_name(
         key="NIFTY", name="Nifty 50", symbol="NIFTY")
     manager.market_feed.subscribe_index_name(

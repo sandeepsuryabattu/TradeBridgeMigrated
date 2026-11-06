@@ -323,3 +323,13 @@ which tells us which segment actually delivers SENSEX. Step 2, once observed:
 delete the dead duplicate subscription so SENSEX is subscribed exactly once.
 Do NOT guess it — the `-BSE` subscription exists because numeric scrip tokens
 streamed empty pictures (SENSEX header stuck at 0, 2026-10-12).
+
+Step 2 done: SENSEX is subscribed once, `key="SENSEX"` on `bse_cm`, at both
+sites (main.py:575 login, :797 reconnect). The argument-less
+`subscribe_index_name()` call is gone from the codebase — its defaults
+(`key="SENSEX"`, `exchange_segment="nse_cm"`) were the trap, so the surviving
+calls pass the segment explicitly. `IDX:SENSEX` is now the live bucket, which
+keeps the name the unrouted-SENSEX fallback at market_feed.py:301 assumes.
+Verified before removing: the only key-based reader anywhere is
+`IDX:INDIAVIX` (autotrender.py:1460); market_feed.py:251 matches the `IDX:`
+prefix and the WS broadcast keys on token/symbol.
