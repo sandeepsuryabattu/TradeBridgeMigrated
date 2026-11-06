@@ -407,6 +407,127 @@ def test_feed_freshness_all_live():
     assert out["never_ticked_count"] == 0
 
 
+def test_feed_freshness_option_legs_cannot_turn_a_book_red():
+    """Live 2026-11-06: the panel read "8 WENT SILENT" while every book ticked.
+
+    The silent instruments were option legs of an expired BSE weekly. A book's
+    health is its own spot/futures leg; legs are reported, never blamed.
+    """
+    from datetime import datetime, timezone, timedelta
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    now = datetime.now(timezone.utc)
+    iso = lambda s: (now - timedelta(seconds=s)).isoformat().replace("+00:00", "Z")
+    feed._subscriptions = {
+        "nse_cm|1": {"symbol": "HDFCBANK", "last_update": iso(4),
+                     "exchange_segment": "nse_cm"},
+        "bse_fo|77500CE": {"symbol": "SENSEX26N0577500CE", "last_update": iso(1300),
+                           "exchange_segment": "bse_fo"},
+        "bse_fo|78800PE": {"symbol": "SENSEX26N0578800PE", "last_update": iso(1300),
+                           "exchange_segment": "bse_fo"},
+        "nse_fo|ATMCE": {"symbol": "NIFTY26NOV24450CE", "last_update": iso(2),
+                         "exchange_segment": "nse_fo"},
+    }
+    out = feed.feed_freshness()
+    assert out["stale_count"] == 0 and out["stale_symbols"] == []
+    assert out["leg_stale_count"] == 2
+    assert out["leg_stale_symbols"] == ["SENSEX26N0577500CE", "SENSEX26N0578800PE"]
+    assert out["leg_count"] == 3
+    # worst_age is now a BOOK number, so a silent leg cannot fake a dead feed
+    assert out["worst_age_secs"] < 60
+
+
+def test_feed_freshness_commodity_futures_are_books_not_legs():
+    """mcx_fo CRUDEOIL is the book's own tape: silence there IS a failure."""
+    from datetime import datetime, timezone, timedelta
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    iso = (datetime.now(timezone.utc) - timedelta(seconds=900)).isoformat() \
+        .replace("+00:00", "Z")
+    feed._subscriptions = {
+        "mcx_fo|10297": {"symbol": "CRUDEOIL", "last_update": iso,
+                         "exchange_segment": "mcx_fo"},
+    }
+    out = feed.feed_freshness()
+    assert out["stale_count"] == 1 and out["stale_symbols"] == ["CRUDEOIL"]
+    assert out["leg_stale_count"] == 0
+
+
+def test_feed_freshness_frozen_book_packets_without_trades():
+    """Arrival-time freshness alone cannot see a stuck price."""
+    import time as _t
+    from datetime import datetime, timezone
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    fresh = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    feed._subscriptions = {
+        "nse_cm|1": {"symbol": "RELIANCE", "last_update": fresh,
+                     "last_trade_ts": _t.time() - 900,
+                     "exchange_segment": "nse_cm"},
+        "nse_cm|2": {"symbol": "TCS", "last_update": fresh,
+                     "last_trade_ts": _t.time() - 5,
+                     "exchange_segment": "nse_cm"},
+    }
+    out = feed.feed_freshness()
+    assert out["stale_count"] == 0            # packets are arriving
+    assert out["frozen_count"] == 1
+    assert out["frozen_symbols"] == ["RELIANCE"]
+
+
+def test_process_tick_records_exchange_trade_time():
+    """The frozen check depends on the SDK's last_trade_time surviving."""
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    feed._subscriptions = {"7": {"symbol": "SBIN", "ltp": 0, "last_update": None,
+                                 "last_trade_ts": None,
+                                 "exchange_segment": "nse_cm"}}
+    feed._process_tick({"tk": "7", "ltp": 991.5, "v": 1000, "avg": 990.0,
+                        "ltt": 1_793_900_000})
+    assert feed._subscriptions["7"]["last_trade_ts"] == 1_793_900_000.0
+    # 0 / missing = "never traded" — must not be mistaken for frozen
+    feed._subscriptions["7"]["last_trade_ts"] = None
+    feed._process_tick({"tk": "7", "ltp": 991.6, "v": 1000, "ltt": 0})
+    assert feed._subscriptions["7"]["last_trade_ts"] is None
+
+
+def test_expired_legs_are_never_subscribed():
+    """The restart re-subscribe reads the signals table and would otherwise
+    pull expired weeklies back forever (2026-11-06: 8 permanently-red legs)."""
+    import time as _t
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    past = _t.time() - 86400 * 3
+    live = _t.time() + 86400 * 20
+    assert feed.subscribe_instrument("T_past", "SENSEX26N0577500CE", "bse_fo",
+                                     expiry=str(int(past))) is False
+    assert "T_past" not in feed._subscriptions
+    assert feed.subscribe_instrument("T_live", "NIFTY26NOV24450CE", "nse_fo",
+                                     expiry=str(int(live))) is True
+    assert "T_live" in feed._subscriptions
+    # Unknown / unparseable expiry subscribes as before: a stale contract
+    # master must never orphan a book we are tracking.
+    assert feed.subscribe_instrument("T_none", "INFY26NOV1140CE", "nse_fo") is True
+    assert feed.subscribe_instrument("T_text", "TATAMOTORS1CE", "nse_fo",
+                                     expiry="5th nov EXPIRY") is True
+    assert feed.subscribe_instrument("T_zero", "XYZ", "nse_fo", expiry="0") is True
+
+
+def test_expiry_of_reads_the_contract_row():
+    """Signal.expiry is Telegram free text; the master's epoch is the truth."""
+    from backend.trade_manager import _expiry_of
+
+    assert _expiry_of({"raw": {"pExpiryDate": "1794508199"}}) == "1794508199"
+    assert _expiry_of({"raw": {
+        "expiry_date": "2026-11-12", "pExpiryDate": "1794508199"}}) == "1794508199"
+    assert _expiry_of({"raw": "not-a-row", "expiry": None}) is None
+    assert _expiry_of(None) is None
+
+
 def test_market_feed_is_connected_reports_socket():
     """is_running stays true across nightly socket drops — is_connected must not."""
     from backend.market_feed import MarketFeed

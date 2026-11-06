@@ -9,6 +9,7 @@ Legacy callback methods (start() with setup_callbacks) have been replaced by asy
 """
 import asyncio
 import logging
+import re
 import urllib.request
 import json
 from typing import Callable
@@ -33,11 +34,34 @@ HEARTBEAT_STALE_THRESHOLD = 60
 RECONNECT_WAIT_S          = 15
 MAX_RECONNECT_ATTEMPTS    = 5
 
+# Feed Freshness thresholds (dashboard health panel).
+STALE_AFTER_SECS  = 120   # packets arrived then stopped = feed-level failure
+FROZEN_AFTER_SECS = 180   # packets arriving but the exchange trade time has
+                          # not advanced: our LTP (and therefore the candles)
+                          # is frozen even though the socket looks healthy
+
 _IST           = ZoneInfo("Asia/Kolkata")
 _MARKET_OPEN   = dt_time(9,  0)
 # Feed stays up through the MCX evening session (commodities trade till
 # 23:30 IST). Equity ticks simply stop after 15:30 — harmless.
 _MARKET_CLOSE  = dt_time(23, 30)
+
+_OPT_SUFFIX_RE = re.compile(r"(CE|PE)$")
+
+
+def _is_option_leg(info: dict) -> bool:
+    """True for derivative OPTION contracts, False for a book's own tape.
+
+    A book's tape is its spot (nse_cm) or front-month futures (mcx_fo, which
+    the engine subscribes under the canonical symbol, e.g. CRUDEOIL). Only
+    CE/PE legs are demoted to informational freshness — futures stay judged
+    as books, because that tick IS the book's price.
+    """
+    sym = str(info.get("symbol") or "").upper().strip()
+    seg = str(info.get("exchange_segment") or "").lower()
+    if seg.endswith("_cm"):
+        return False
+    return bool(seg.endswith("_fo")) and bool(_OPT_SUFFIX_RE.search(sym))
 
 
 class MarketFeed:
@@ -302,6 +326,7 @@ class MarketFeed:
                                 "ltp": float(getattr(message, "last_traded_price", 0) or 0),
                                 "v": 0,
                                 "avg": 0.0,
+                                "ltt": int(getattr(message, "last_trade_time", 0) or 0),
                                 "o": float(getattr(message, "open_price", 0) or 0),
                                 "h": float(getattr(message, "high_price", 0) or 0),
                                 "l": float(getattr(message, "low_price", 0) or 0),
@@ -322,6 +347,7 @@ class MarketFeed:
                                 # packet (SFeedScrip.average_trade_price). Indices
                                 # have no such field — see the index branch above.
                                 "avg": float(getattr(message, "average_trade_price", 0) or 0),
+                                "ltt": int(getattr(message, "last_trade_time", 0) or 0),
                                 "o": float(getattr(message, "open_price", 0) or 0),
                                 "h": float(getattr(message, "high_price", 0) or 0),
                                 "l": float(getattr(message, "low_price", 0) or 0),
@@ -399,13 +425,26 @@ class MarketFeed:
 
     # ── Subscription ──────────────────────────────────────────────────────────
 
-    def subscribe_instrument(self, token: str, symbol: str, exchange_segment: str = "bse_fo"):
+    def subscribe_instrument(self, token: str, symbol: str, exchange_segment: str = "bse_fo",
+                             expiry=None) -> bool:
+        """Subscribe one instrument. Returns False when skipped.
+
+        `expiry` (broker epoch seconds or an ISO date) prunes contracts that
+        have already expired: the re-subscribe pass rebuilds legs from the
+        signals table, so last week's weeklies would otherwise be re-subscribed
+        every restart, sit silent forever, and read as a dead feed.
+        """
+        if self._expiry_passed(expiry):
+            log.info("skipping expired instrument %s (token %s, expiry %s)",
+                     symbol, token, expiry)
+            return False
         token_str = str(token)
         if token_str not in self._subscriptions:
             self._subscriptions[token_str] = {
                 "symbol":           symbol,
                 "ltp":              0,
                 "last_update":      None,
+                "last_trade_ts":    None,
                 "exchange_segment": exchange_segment,
             }
         
@@ -419,6 +458,41 @@ class MarketFeed:
             if sub_item not in self._pending_subs:
                 self._pending_subs.append(sub_item)
             log.info("Queued subscription for %s (%s)", symbol, token_str)
+        return True
+
+    @staticmethod
+    def _expiry_passed(expiry) -> bool:
+        """True only when the expiry is unambiguously before today (IST).
+
+        Unknown/unparseable values subscribe as before: a frozen contract
+        master must not silently unsubscribe the desk's own positions.
+        """
+        if expiry in (None, "", 0):
+            return False
+        exp_d = None
+        try:
+            if isinstance(expiry, (int, float)) or (
+                    isinstance(expiry, str) and expiry.replace(".", "").isdigit()):
+                secs = float(expiry)
+                if secs > 1e11:          # milliseconds
+                    secs /= 1000.0
+                if secs < 1e9:           # 1970s placeholder / not a real date
+                    return False
+                exp_d = datetime.fromtimestamp(secs, timezone.utc).astimezone(_IST).date()
+            else:
+                text = str(expiry).strip()
+                try:
+                    exp_d = dt_date.fromisoformat(text.replace("Z", "")[:10])
+                except ValueError:
+                    for fmt in ("%d-%b-%Y", "%d/%m/%Y", "%d-%m-%Y"):
+                        try:
+                            exp_d = datetime.strptime(text, fmt).date()
+                            break
+                        except ValueError:
+                            continue
+        except (ValueError, OSError, OverflowError):
+            return False
+        return exp_d is not None and exp_d < datetime.now(_IST).date()
 
     def subscribe_index(self, token: str, symbol: str):
         self.subscribe_instrument(token, symbol, exchange_segment="bse_cm")
@@ -492,23 +566,36 @@ class MarketFeed:
         return dict(self._subscriptions)
 
     def feed_freshness(self) -> dict:
-        """Per-symbol tick freshness for the dashboard health panel.
+        """Dashboard health input, judged per BOOK instead of per instrument.
 
-        stale = a book that ticked and then went silent >120s (the real
-        feed-death signal). never_ticked = not open yet (pre-open, fresh
-        restart, dead instrument) — reported separately so it can never
-        drive a red bulb.
+        Three separate signals, because they mean three different things:
+
+        - stale  = a BOOK whose packets arrived and then stopped >120s. The
+          real feed-death signal (Nov 2-3: socket alive, nothing delivered).
+        - leg_stale = silent option legs. An ATM weekly that nobody trades
+          for 20 minutes, or an expired series still in the registry, is not a
+          feed failure — the book's own spot/futures leg tells us that. So it
+          is reported, never allowed to paint the bulb red.
+        - frozen = packets arriving, but the exchange trade time has not
+          advanced. The socket looks healthy while our LTP (and the candles
+          built from it) is stuck — invisible to an arrival-only check.
+
+        never_ticked = not open yet (pre-open, fresh restart, dead instrument).
         """
         now = datetime.now(timezone.utc)
         worst = 0.0
         stale: set[str] = set()
         never: set[str] = set()
+        leg_stale: set[str] = set()
+        legs = 0
+        frozen: set[str] = set()
         for info in self._subscriptions.values():
             if not isinstance(info, dict):
                 continue
             sym = str(info.get("symbol") or "")
             if not sym:
                 continue
+            is_leg = _is_option_leg(info)
             raw = info.get("last_update")
             age = None
             if raw:
@@ -518,15 +605,36 @@ class MarketFeed:
                 except ValueError:
                     age = None
             if age is None:
-                never.add(sym)
+                if not is_leg:
+                    never.add(sym)
+                continue
+            if is_leg:
+                legs += 1
+                if age > STALE_AFTER_SECS:
+                    leg_stale.add(sym)
                 continue
             worst = max(worst, age)
-            if age > 120:
+            if age > STALE_AFTER_SECS:
                 stale.add(sym)
+                continue
+            trade_ts = info.get("last_trade_ts")
+            if trade_ts:
+                try:
+                    trade_age = time.time() - float(trade_ts)
+                except (TypeError, ValueError):
+                    trade_age = None
+                if trade_age is not None and trade_age > FROZEN_AFTER_SECS:
+                    frozen.add(sym)
         return {"worst_age_secs": round(worst, 1),
                 "stale_symbols": sorted(stale)[:10], "stale_count": len(stale),
                 "never_symbols": sorted(never)[:10],
-                "never_ticked_count": len(never)}
+                "never_ticked_count": len(never),
+                "leg_count": legs,
+                "leg_stale_symbols": sorted(leg_stale)[:10],
+                "leg_stale_count": len(leg_stale),
+                "frozen_symbols": sorted(frozen)[:10],
+                "frozen_count": len(frozen),
+                "stale_after_secs": STALE_AFTER_SECS}
 
     # ── Events ────────────────────────────────────────────────────────────────
 
@@ -757,6 +865,17 @@ class MarketFeed:
         self._subscriptions[token]["last_update"] = (
             datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         )
+        # Exchange-side trade time (epoch seconds, 0 = never traded). Kept
+        # separately from arrival time so a socket that delivers packets for a
+        # frozen price can be told apart from a feed that stopped delivering.
+        try:
+            ltt = int(tick.get("ltt") or 0)
+        except (TypeError, ValueError):
+            ltt = 0
+        if ltt > 0:
+            if ltt > 10_000_000_000:      # some channels send milliseconds
+                ltt //= 1000
+            self._subscriptions[token]["last_trade_ts"] = float(ltt)
 
         self._tick_buffer.append({
             "instrument_token": token,

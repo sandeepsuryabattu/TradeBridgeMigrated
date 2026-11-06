@@ -161,3 +161,54 @@ against live bars: NIFTY ~110-570/min = tick counts, not lakhs of volume.
   rejected: basis would mix two price scales into one fusion pass.
 - Not yet done (unaffected by this change): fixed-0.5-delta premium levels,
   partial-bar chop veto, correlated witnesses counted as independent.
+
+## Feed Freshness: books, not instruments 2026-11-06
+
+Symptom (live, 09:12–09:20 IST): the panel read "33 WENT SILENT" then
+"8 WENT SILENT" while every NSE/MCX book was ticking. Root causes, in the
+order they matter:
+
+1. The unit was wrong. `feed_freshness()` walked the whole broker
+   subscription registry, so an option leg could turn a healthy book red.
+   The 8 were `SENSEX26N0577500CE…80500CE` — the BSE weekly that expired
+   Thu Nov 5 — re-subscribed at the 03:47 IST restart
+   ("Re-subscribed to 17 recent signals from database", error log). They
+   received one pre-open snapshot at 08:59 and can never tick again.
+2. `resubscribe_recent_signals()` rebuilt legs from the `signals` table with
+   no expiry check, and those dead rows also eat the 60-leg cap.
+3. `isMarketHours()` opens at 09:00 while the exchange starts at 09:15, so
+   the amber "Closed" path never applied for the first 15 minutes: red text
+   every morning by construction.
+4. `last_update` is stamped on packet *arrival*, so a socket that delivers a
+   frozen price looked perfectly healthy — the failure mode that actually
+   hurts candles (and now VWAP/`q`) was undetectable.
+
+Fixes:
+
+- `market_feed.subscribe_instrument(token, sym, seg, expiry=None)` skips
+  contracts whose expiry is before today (IST). Pruned ONLY in the recent-
+  signals re-subscribe pass: the live-position pass deliberately never
+  prunes, because a contract we hold must stay on the tape so we can exit.
+  Expiry comes from the master row `pExpiryDate` (epoch), not
+  `signals.expiry` — that column is Telegram free text ("5th nov EXPIRY",
+  "00\n\n OCTOBER EXPIRY") and 3047/3213 rows are NULL.
+- `feed_freshness()` now reports three signals instead of one:
+  `stale_*` = books only (drives the bulb), `leg_stale_*` = silent option
+  legs (informational), `frozen_*` = packets arriving but exchange
+  `last_trade_time` older than 180s. Book vs leg is segment+suffix:
+  CE/PE on *_fo is a leg; nse_cm spot and the mcx_fo front-month futures
+  the engine subscribes under canonical symbols (CRUDEOIL) are books.
+- Ticks carry `ltt`; `_process_tick` stores `last_trade_ts` (0/negative =
+  never traded → unknown, never "frozen").
+- `get_status()` already exposed `market_open` (09:15–15:30 + MCX evening,
+  holidays); dashboard.js now uses it for the freshness row instead of its
+  own 09:00 clock, and appends leg/frozen notes to the detail text.
+
+Verified live at the open: exchange VWAP + bar quantity landed —
+HDFCBANK atm=761.69 q=934,313; RELIANCE 1300.58/82,083; CRUDEOIL
+8704.31/40 lots; NIFTY/BANKNIFTY/SENSEX q=atm=None (SFeedIndex carries
+neither, so they keep tick weights, as designed).
+
+Still open: expiry of the front-month FUT a commodity book tracks is not
+pruned (resolve picks the nearest future month); `worst_age_secs` is now a
+book number, so anything reading it as "global worst" must be re-checked.

@@ -60,6 +60,21 @@ def is_commodity(underlying: str = "") -> bool:
     return str(underlying or "").upper() in MCX_UNDERLYINGS
 
 
+def _expiry_of(resolved: dict):
+    """Broker expiry value from a resolved contract row, or None.
+
+    resolve()/find_by_symbol() return the raw master row under "raw"; its
+    pExpiryDate is an epoch in seconds. The signal's own `expiry` field is
+    free text from Telegram ("5th nov EXPIRY") and unparseable, so it is not
+    used here.
+    """
+    raw = (resolved or {}).get("raw") or {}
+    if not isinstance(raw, dict):
+        return None
+    return (raw.get("pExpiryDate") or raw.get("expiry_date")
+            or raw.get("expiry") or (resolved or {}).get("expiry") or None)
+
+
 # Mini books trade the same desks as their standard contracts.
 MINI_TO_COMMODITY = frozenset({"NATGASMINI", "GOLDM", "CRUDEOILM", "SILVERM"})
 
@@ -629,9 +644,17 @@ class TradeManager:
                     token  = res["instrument_token"]
                     symbol = res.get("trading_symbol") or f"{und}{strike}{opt}"
                     if str(token) not in self.market_feed._subscriptions:
-                        self.market_feed.subscribe_instrument(
-                            token, symbol, res.get("exchange_segment") or seg_guess)
-                        subs_count += 1
+                        # Expiry comes from the contract row, not the signal
+                        # text ("5th nov EXPIRY" is unreadable). Expired legs are
+                        # skipped here and only here: the live-position pass
+                        # above deliberately never prunes, because a contract we
+                        # hold must stay on the feed so we can exit it. Dead rows
+                        # otherwise eat the 60-leg cap and read as feed failure.
+                        ok = self.market_feed.subscribe_instrument(
+                            token, symbol,
+                            res.get("exchange_segment") or seg_guess,
+                            expiry=_expiry_of(res))
+                        subs_count += 1 if ok else 0
         if subs_count:
             log.info("Re-subscribed to %d recent signals from database", subs_count)
 

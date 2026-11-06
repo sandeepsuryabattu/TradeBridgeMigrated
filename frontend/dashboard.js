@@ -1197,6 +1197,7 @@ const healthState = {
     feedFreshness: null,
     feedConnected: null,
     schedulerRunning: null,
+    marketOpen: null,
 };
 
 // NSE holidays fetched from Upstox — cached for the session
@@ -1289,20 +1290,33 @@ function getHealthChecks() {
     // informational — it must not paint the panel red at 9:00.
     const ff = healthState.feedFreshness;
     if (ff && typeof ff.stale_count !== 'undefined') {
+        // Prefer the backend session; fall back to the browser clock only for
+        // payloads that predate the field. isMarketHours() opens at 09:00, so
+        // it called yesterday's tape "silent" for 15 minutes every morning.
+        const live = (typeof healthState.marketOpen === 'boolean')
+            ? healthState.marketOpen : inMarket;
         const pending = ff.never_ticked_count || 0;
-        const ffWarn = !inMarket && ff.stale_count > 0;
+        const legs = ff.leg_stale_count || 0;
+        const frozen = ff.frozen_count || 0;
+        const notes = [];
+        if (legs) notes.push(`${legs} option leg${legs === 1 ? '' : 's'} quiet`);
+        if (frozen) notes.push(`${frozen} FROZEN — price not advancing`);
+        const tail = notes.length ? ` · ${notes.join(' · ')}` : '';
+        const ffWarn = !live && ff.stale_count > 0;
         checks.push({
             label: 'Feed Freshness',
-            ok: ff.stale_count === 0 || !inMarket,
-            warn: ffWarn,
+            ok: ff.stale_count === 0 || !live,
+            warn: ffWarn || (live && frozen > 0),
             detail: ff.stale_count > 0
                 ? (ffWarn
-                    ? `Closed — ${ff.stale_count} silent since last print`
-                    : `${ff.stale_count} WENT SILENT: ${(ff.stale_symbols || []).join(', ')}`)
-                : (inMarket
+                    ? `Closed — ${ff.stale_count} silent since last print${tail}`
+                    : `${ff.stale_count} BOOKS WENT SILENT: ` +
+                      `${(ff.stale_symbols || []).join(', ')}${tail}`)
+                : (live
                     ? `All books live — worst ${ff.worst_age_secs}s` +
-                      (pending ? ` · ${pending} awaiting first tick` : '')
-                    : `Outside market hours${pending ? ` — ${pending} not subscribed yet` : ''}`),
+                      (pending ? ` · ${pending} awaiting first tick` : '') + tail
+                    : `Outside market hours${pending
+                        ? ` — ${pending} not subscribed yet` : ''}${tail}`),
         });
     } else {
         const sensexAge = healthState.lastSensexTick ? Math.floor((now - healthState.lastSensexTick) / 1000) : null;
@@ -1898,6 +1912,10 @@ function updateStatusFromData(status) {
     // payloads would otherwise downgrade these rows to their fallbacks.
     if (status.feed_freshness) healthState.feedFreshness = status.feed_freshness;
     if ('feed_connected' in status) healthState.feedConnected = !!status.feed_connected;
+    // Backend session truth (09:15–15:30 equity + MCX evening, holidays).
+    // The browser's own isMarketHours() starts at 09:00, which made a
+    // pre-open tape look like a feed failure for 15 minutes every morning.
+    if ('market_open' in status) healthState.marketOpen = !!status.market_open;
     if (status.stop_trading != null) state.stopTrading = status.stop_trading;
 
     const kotak = status.kotak || {};
