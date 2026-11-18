@@ -395,7 +395,9 @@ class MarketFeed:
             try:
                 async with self.kotak.client.create_order_feed() as ws:
                     log.info("OrderFeed websocket connected")
+                    _of_t0, _of_msgs = time.time(), 0
                     async for message in ws:
+                        _of_msgs += 1
                         if not self._running:
                             break
                         
@@ -419,6 +421,23 @@ class MarketFeed:
                             
                         elif isinstance(message, dict):
                             self._dispatch_order_event(message)
+
+                    # The SDK stops iterating on a socket close, so the loop
+                    # ends here with no record of why. Capture duration, volume
+                    # and the close frame before __aexit__ clears the socket.
+                    if self._running:
+                        _raw = getattr(ws, "_ws", None)
+                        log.info(
+                            "OrderFeed websocket closed after %.0fs "
+                            "(%d msgs, code=%s reason=%r) — reconnecting",
+                            time.time() - _of_t0, _of_msgs,
+                            getattr(_raw, "close_code", None),
+                            getattr(_raw, "close_reason", "") or "",
+                        )
+                # Back off briefly so a server that closes immediately can't
+                # turn this into a hot reconnect loop.
+                if self._running:
+                    await asyncio.sleep(1)
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -877,7 +896,19 @@ class MarketFeed:
                             WsToken(info["exchange_segment"], info["name"])
                             for info in self._index_subs.values()
                         ])
-                        log.info("Watchdog re-sent %d index subscription(s)", len(self._index_subs))
+                        # Throttle: with MCX trading until 23:30 IST while
+                        # NSE/BSE indices stop at 15:30, idx_idle stays >120s
+                        # for eight hours and this branch fires every pass.
+                        # Keep re-subscribing, but log once per 10 min.
+                        _now = time.time()
+                        if _now - getattr(self, "_idx_resub_logged_at", 0.0) > 600:
+                            self._idx_resub_logged_at = _now
+                            log.info("Watchdog re-sent %d index subscription(s) "
+                                     "(index ticks idle %.0fs)",
+                                     len(self._index_subs), idx_idle)
+                        else:
+                            log.debug("Watchdog re-sent %d index subscription(s)",
+                                      len(self._index_subs))
                     except Exception:
                         log.exception("Watchdog index re-subscribe failed")
 
