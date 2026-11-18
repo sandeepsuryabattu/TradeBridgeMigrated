@@ -48,6 +48,7 @@ def test_persist_reloads_same_session(tmp_path):
     b.update("NIFTY", 22600, ts=base - 120)
     b.update("NIFTY", 22602, ts=base - 60)   # closes first bar → saves
     b.update("NIFTY", 22603, ts=base - 30)
+    b.flush_blocking()
     b2 = CandleBuilder(timeframe_secs=60, persist_path=path)
     bars = b2.get_candles("NIFTY")
     assert len(bars) == 1 and bars[0]["c"] == 22600
@@ -150,6 +151,7 @@ def test_q_and_atm_survive_restart(tmp_path):
     b.update("RELIANCE", 1400.0, ts=base + 10, volume=10_000)
     b.update("RELIANCE", 1401.0, ts=base + 50, volume=25_000, avg=1400.4)
     b.update("RELIANCE", 1402.0, ts=base + 70, volume=30_000)   # closes bar 1
+    b.flush_blocking()
     b2 = CandleBuilder(timeframe_secs=60, persist_path=path)
     bars = b2.get_candles("RELIANCE")
     assert bars[0]["q"] == 15_000

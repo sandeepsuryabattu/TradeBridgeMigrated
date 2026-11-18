@@ -14,6 +14,7 @@ reloads the same session instead of rewarming from zero. Bars older than
 today (IST) are dropped on load — yesterday's tape must never poison today's
 trend/trigger math.
 """
+import asyncio
 import json
 import logging
 import os
@@ -69,6 +70,7 @@ class CandleBuilder:
         self._cum_vol: dict[str, int] = {}
         self.rejected_ticks = 0
         self._persist_path = persist_path
+        self._dirty = False
         if persist_path:
             self._load()
 
@@ -122,7 +124,9 @@ class CandleBuilder:
                           for k in ("t", "o", "h", "l", "c", "v", "q", "atm")}
                 self._closed.setdefault(sym, []).append(closed)
                 del self._closed[sym][:-self.max_bars]
-                self._save()
+                # No I/O here: this runs inline in the tick loop. The flush
+                # loop coalesces bar closes and encodes off-thread.
+                self._dirty = True
             self._open[sym] = {"bucket": bucket, "t": bucket, "o": px,
                                "h": px, "l": px, "c": px, "v": 1,
                                "q": qty, "atm": avg_px, "gap": gap}
@@ -159,13 +163,16 @@ class CandleBuilder:
             avg_px = 0.0
         return qty, (avg_px if avg_px > 0 else None)
 
-    def _save(self) -> None:
-        """Atomic JSON dump of recent closed bars. Never raises."""
+    def _snapshot(self) -> dict:
+        """Copy the on-disk window. Cheap list slices, safe on the loop."""
+        return {s: bars[-_KEEP_BARS:]
+                for s, bars in self._closed.items() if bars}
+
+    def _write(self, data: dict) -> bool:
+        """Atomic JSON dump of a snapshot. Runs in a worker thread."""
         if not self._persist_path:
-            return
+            return False
         try:
-            data = {s: bars[-_KEEP_BARS:]
-                    for s, bars in self._closed.items() if bars}
             tmp = self._persist_path + ".tmp"
             parent = os.path.dirname(self._persist_path)
             if parent:
@@ -173,8 +180,34 @@ class CandleBuilder:
             with open(tmp, "w") as f:
                 json.dump(data, f)
             os.replace(tmp, self._persist_path)
+            return True
         except Exception:
             log.exception("candle persist save failed")
+            return False
+
+    def flush_blocking(self) -> bool:
+        """Synchronous flush (tests, shutdown). True when written."""
+        if not self._dirty or not self._persist_path:
+            return False
+        if self._write(self._snapshot()):
+            self._dirty = False
+            return True
+        return False
+
+    async def flush(self) -> bool:
+        """Coalesced flush: snapshot on the loop, encode in a worker thread.
+
+        The full store is ~2.3 MB / 23k bars; encoding it inline measured
+        ~50 ms and fired on every bar close (~161x/min at the minute
+        boundary), starving the event loop. Ticks now only mark dirty.
+        """
+        if not self._dirty or not self._persist_path:
+            return False
+        data = self._snapshot()
+        if await asyncio.to_thread(self._write, data):
+            self._dirty = False
+            return True
+        return False
 
     def _load(self) -> None:
         """Reload same-session bars. Stale (>today IST) bars dropped. Never raises."""

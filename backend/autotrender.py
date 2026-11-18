@@ -840,6 +840,7 @@ SYMBOL_CFGS = [NIFTY_CFG, SENSEX_CFG, CRUDE_CFG, NATGAS_CFG, GOLDM_CFG,
                *EQUITY_CFGS]
 
 _sched_task = None
+_flush_task = None
 # Per-symbol scheduler state (cooldown/cap/prev-snapshot are per book).
 _sched: Dict[str, Dict[str, Any]] = {}
 
@@ -1643,14 +1644,32 @@ async def _scheduler_loop() -> None:
             log.exception("scheduler loop error")
 
 
+async def _candle_flush_loop() -> None:
+    """Persist closed bars at a fixed cadence, off the event loop.
+
+    Bar closes only set a dirty flag, so a minute where many symbols roll
+    over at once can no longer dither N full-store JSON dumps back to back.
+    """
+    while True:
+        try:
+            await asyncio.sleep(5)
+            await _candles.flush()
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            log.exception("candle flush loop error")
+
+
 def start_scheduler() -> bool:
     """Create the background task (idempotent). Called from lifespan startup."""
-    global _sched_task
+    global _sched_task, _flush_task
     if _sched_task is not None:
         return True
     try:
         import asyncio
         _sched_task = asyncio.create_task(_scheduler_loop())
+        if _flush_task is None:
+            _flush_task = asyncio.create_task(_candle_flush_loop())
         log.info("autotrender scheduler started (every %ss)", SCHED_INTERVAL_SECS)
         return True
     except Exception:
@@ -1659,10 +1678,17 @@ def start_scheduler() -> bool:
 
 
 async def stop_scheduler() -> None:
-    global _sched_task
+    global _sched_task, _flush_task
     task, _sched_task = _sched_task, None
     if task is not None:
         task.cancel()
+    ftask, _flush_task = _flush_task, None
+    if ftask is not None:
+        ftask.cancel()
+    try:
+        await _candles.flush()
+    except Exception:
+        log.exception("candle flush on shutdown failed")
         try:
             await task
         except Exception:
