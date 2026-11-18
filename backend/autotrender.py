@@ -655,12 +655,10 @@ async def debug_memory() -> Dict[str, Any]:
     return out
 
 
-@router.get("/engine-status")
-async def engine_status() -> Dict[str, Any]:
-    """Read-only: candle warmth + bias preview per symbol. Never trades."""
+def _engine_status_rows(snapshot: List[tuple]) -> List[Dict[str, Any]]:
+    """CPU-bound pattern scan. Runs in a worker thread, never on the event loop."""
     out = []
-    for sym in _candles.symbols():
-        bars = _candles.get_candles(sym, n=60)
+    for sym, bars in snapshot:
         row: Dict[str, Any] = {"symbol": sym, "bars": len(bars),
                                "last": bars[-1]["c"] if bars else None}
         if len(bars) >= 20:
@@ -674,6 +672,19 @@ async def engine_status() -> Dict[str, Any]:
         else:
             row.update({"ready": False, "need": 20 - len(bars)})
         out.append(row)
+    return out
+
+
+@router.get("/engine-status")
+async def engine_status() -> Dict[str, Any]:
+    """Read-only: candle warmth + bias preview per symbol. Never trades.
+
+    Candle reads stay on the event loop (the feed thread already writes them
+    concurrently); only the CPU-bound scan is offloaded, so a slow scan can
+    never freeze HTTP or the /ws broadcast.
+    """
+    snapshot = [(sym, _candles.get_candles(sym, n=60)) for sym in _candles.symbols()]
+    out = await asyncio.to_thread(_engine_status_rows, snapshot)
     ns = _st("NIFTY")
     return {"symbols": out,
             "scheduler": {"running": _sched_task is not None,

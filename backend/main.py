@@ -277,6 +277,7 @@ _tick_drain_task: list[asyncio.Task] = []
 # instead of one line (with full tick payloads) per dropped tick.
 _tick_drop_count: int = 0
 _tick_drop_logged_at: float = 0.0
+_tick_warn_logged_at: float = 0.0
 
 
 def enqueue_tick(token, ltp, data):
@@ -293,10 +294,14 @@ def enqueue_tick(token, ltp, data):
         _main_loop.call_soon_threadsafe(tick_queue.put_nowait, (token, ltp, data))
         qsize = tick_queue.qsize()
         if qsize > 4000:
-            log.warning(
-                "Tick queue at %d/5000 (%.0f%%) — consider increasing maxsize",
-                qsize, qsize / 5000 * 100,
-            )
+            global _tick_warn_logged_at
+            now_warn = time.monotonic()
+            if now_warn - _tick_warn_logged_at >= 60:
+                _tick_warn_logged_at = now_warn
+                log.warning(
+                    "Tick queue at %d/5000 (%.0f%%) — consider increasing maxsize",
+                    qsize, qsize / 5000 * 100,
+                )
     except RuntimeError:
         pass  # Event loop closed during shutdown
     except asyncio.QueueFull:
@@ -383,7 +388,7 @@ class ConnectionManager:
         safe_data = _json_safe(data)
         msg_type  = data.get("type", "?")
         if msg_type not in ("instrument_ltp", "index_ltp"):
-            log.info("WS broadcast [%s] to %d clients", msg_type, len(self._connections))
+            log.debug("WS broadcast [%s] to %d clients", msg_type, len(self._connections))
 
         dead = []
         # Snapshot so disconnect() during iteration is safe
