@@ -11,8 +11,8 @@
     "exitTimerMins": 60,
     "signalTrailInitialSL": "points_from_ltp",
     "signalTrailInitialSLPoints": 8.0,
-    "entrySlippage": 0.0,
     "exitSlippage": 1.0,
+    "entrySlippage": 0.0,
     "slMode": "signal_trail",
     "snapLevels": [
       {
@@ -43,8 +43,8 @@
     "exitTimerMins": 60,
     "signalTrailInitialSL": "points_from_ltp",
     "signalTrailInitialSLPoints": 8.0,
-    "entrySlippage": 0.0,
     "exitSlippage": 1.0,
+    "entrySlippage": 0.0,
     "slMode": "signal_trail",
     "snapLevels": [
       {
@@ -75,8 +75,8 @@
     "exitTimerMins": 60,
     "signalTrailInitialSL": "points_from_ltp",
     "signalTrailInitialSLPoints": 8.0,
-    "entrySlippage": 0.0,
     "exitSlippage": 1.0,
+    "entrySlippage": 0.0,
     "slMode": "signal_trail",
     "snapLevels": [
       {
@@ -96,7 +96,7 @@
     "snapTrailGap": 5.0
   },
   "EQUITY": {
-    "lots": 25,
+    "lots": 50,
     "activationPoints": 3.0,
     "activationSLOffset": 1.0,
     "trailGap": 2.0,
@@ -107,8 +107,8 @@
     "exitTimerMins": 60,
     "signalTrailInitialSL": "points_from_ltp",
     "signalTrailInitialSLPoints": 4.0,
-    "entrySlippage": 0.0,
     "exitSlippage": 1.0,
+    "entrySlippage": 0.0,
     "slMode": "signal_trail",
     "snapLevels": [
       {
@@ -128,7 +128,7 @@
     "snapTrailGap": 5.0
   },
   "NATGASMINI": {
-    "lots": 25,
+    "lots": 50,
     "activationPoints": 1.5,
     "activationSLOffset": 0.5,
     "trailGap": 1.0,
@@ -139,8 +139,8 @@
     "exitTimerMins": 60,
     "signalTrailInitialSL": "points_from_ltp",
     "signalTrailInitialSLPoints": 2.0,
+    "exitSlippage": 1.0,
     "entrySlippage": 0.0,
-    "exitSlippage": 0.2,
     "slMode": "signal_trail",
     "snapLevels": [
       {
@@ -160,7 +160,7 @@
     "snapTrailGap": 5.0
   },
   "GOLDM": {
-    "lots": 2,
+    "lots": 50,
     "activationPoints": 120.0,
     "activationSLOffset": 30.0,
     "trailGap": 80.0,
@@ -171,8 +171,8 @@
     "exitTimerMins": 60,
     "signalTrailInitialSL": "points_from_ltp",
     "signalTrailInitialSLPoints": 150.0,
+    "exitSlippage": 1.0,
     "entrySlippage": 0.0,
-    "exitSlippage": 5.0,
     "slMode": "signal_trail",
     "snapLevels": [
       {
@@ -203,8 +203,8 @@
     "exitTimerMins": 60,
     "signalTrailInitialSL": "points_from_ltp",
     "signalTrailInitialSLPoints": 8.0,
-    "entrySlippage": 0.0,
     "exitSlippage": 1.0,
+    "entrySlippage": 0.0,
     "slMode": "signal_trail",
     "snapLevels": [
       {
