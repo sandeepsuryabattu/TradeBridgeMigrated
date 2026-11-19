@@ -166,6 +166,18 @@ header {
     gap: 8px;
 }
 
+/* Health/Ops drawers are absolutely positioned inside a body that is
+   overflow:hidden, so they must scroll themselves. Without this the last
+   rows are unreachable on a phone (the page behind cannot scroll). */
+#health-panel,
+#ops-panel {
+    max-height: calc(100vh - 68px);
+    max-height: calc(100dvh - 68px);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+}
+
 .badge {
     display: inline-flex;
     align-items: center;
@@ -1374,8 +1386,9 @@ header {
         font-size: 10px; /* keep dot visible */
         margin-right: 0;
     }
-    /* Health badge: show as circle only on mobile */
-    #badge-health {
+    /* Health / Ops badges: circle only on mobile */
+    #badge-health,
+    #badge-ops {
         font-size: 0 !important;
         padding: 6px !important;
         min-width: 0;
@@ -1384,7 +1397,8 @@ header {
         border-radius: 50%;
         justify-content: center;
     }
-    #badge-health .badge-dot {
+    #badge-health .badge-dot,
+    #badge-ops .badge-dot {
         margin-right: 0;
         width: 8px;
         height: 8px;
@@ -2038,6 +2052,12 @@ header {
 @media (max-width: 500px) {
     .sl-mode-cards, .sl-source-cards {
         grid-template-columns: 1fr;
+    }
+
+    /* One full-width row per check — two columns at 360px truncated details. */
+    #health-checks,
+    #ops-checks {
+        grid-template-columns: 1fr !important;
     }
 }
 
