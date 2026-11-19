@@ -1496,10 +1496,12 @@ function getRuntimeChecks() {
             detail = `Connected ${fmtAge(of.connect_age_secs)} · ${reconn} reconnect(s)/h`
                 + ` · ${of.msgs || 0} msgs`;
         } else {
-            sev = inSession ? 'crit' : 'warn';
+            // The feed is deliberately paused outside exchange hours; that is
+            // the expected state, not a fault. Only a session-time drop is red.
+            sev = inSession ? 'crit' : 'ok';
             detail = inSession
                 ? 'DISCONNECTED during market hours'
-                : 'Disconnected — outside market hours';
+                : 'Paused — market closed (expected)';
         }
         if (of.last_close_code != null || of.last_close_reason) {
             const code = of.last_close_code == null ? '' : `code ${of.last_close_code}`;

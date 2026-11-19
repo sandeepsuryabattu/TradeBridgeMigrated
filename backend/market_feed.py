@@ -35,6 +35,27 @@ RECONNECT_WAIT_S          = 15
 MAX_RECONNECT_ATTEMPTS    = 5
 
 # Feed Freshness thresholds (dashboard health panel).
+# No Indian exchange trades outside this window. NSE's marketStatus endpoint
+# has been observed returning "open" for every segment at 07:50 IST, so the
+# API alone cannot be trusted to answer "is the market open".
+TRADING_WINDOW_START = dt_time(9, 0)     # MCX opens 09:00, equity pre-open 09:00
+TRADING_WINDOW_END   = dt_time(23, 45)   # MCX closes 23:30; 15 min buffer
+
+
+def _outside_trading_window(now_dt: datetime) -> bool:
+    """True when no Indian exchange can be trading.
+
+    Weekends are included. On 2026-11-19 the live NSE API claimed every
+    segment was open at 07:50 IST; trusting it kept the feed in "live" mode
+    all night, where the heartbeat watchdog found no book ticks and rebuilt
+    both sockets every 75 s (~48 reconnects/hour).
+    """
+    if now_dt.weekday() >= 5:
+        return True
+    t = now_dt.time()
+    return t < TRADING_WINDOW_START or t > TRADING_WINDOW_END
+
+
 STALE_AFTER_SECS  = 120   # packets arrived then stopped = feed-level failure
 FROZEN_AFTER_SECS = 180   # packets arriving but the exchange trade time has
                           # not advanced: our LTP (and therefore the candles)
@@ -812,6 +833,12 @@ class MarketFeed:
         now_dt = datetime.now(_IST)
         today = now_dt.date()
         now_time = now_dt.time()
+
+        # Time and weekday are authoritative outside exchange hours. The live
+        # API is only consulted inside the window, where a bogus "open" cannot
+        # cause overnight reconnect churn.
+        if _outside_trading_window(now_dt):
+            return False
 
         # Collect subscribed segments
         segments = set()
