@@ -131,6 +131,7 @@ class MarketFeed:
         self._sfeed_task: asyncio.Task | None = None
         self._orderfeed_task: asyncio.Task | None = None
         self._watchdog_task: asyncio.Task | None = None
+        self._holiday_task: asyncio.Task | None = None
         self._sfeed_ws = None
 
         # OrderFeed liveness. The socket drops every ~14 min in practice, so
@@ -251,7 +252,8 @@ class MarketFeed:
         self._sfeed_task = self._loop.create_task(self._run_sfeed())
         self._orderfeed_task = self._loop.create_task(self._run_orderfeed())
         self._watchdog_task = self._loop.create_task(self._heartbeat_watchdog())
-        
+        self._holiday_task = self._loop.create_task(self._refresh_holidays_loop())
+
         log.info("Market feed: Async tasks started")
         return True
 
@@ -271,6 +273,8 @@ class MarketFeed:
             self._orderfeed_task.cancel()
         if self._watchdog_task:
             self._watchdog_task.cancel()
+        if self._holiday_task:
+            self._holiday_task.cancel()
 
         if clear_callbacks:
             self._tick_callbacks.clear()
@@ -834,10 +838,10 @@ class MarketFeed:
         today = now_dt.date()
         now_time = now_dt.time()
 
-        # Time and weekday are authoritative outside exchange hours. The live
-        # API is only consulted inside the window, where a bogus "open" cannot
-        # cause overnight reconnect churn.
-        if _outside_trading_window(now_dt):
+        # Time, weekday and the holiday calendar are authoritative outside
+        # exchange hours. The live API is only consulted inside the window,
+        # where a bogus "open" cannot cause overnight reconnect churn.
+        if _outside_trading_window(now_dt) or self._is_market_holiday_cached(today):
             return False
 
         # Collect subscribed segments
@@ -867,7 +871,7 @@ class MarketFeed:
             return False
 
         # 2. Fallback to standard market hours if API is unreachable
-        if self._is_market_holiday(today):
+        if self._is_market_holiday_cached(today):
             return False
 
         if has_equity and dt_time(9, 15) <= now_time <= dt_time(15, 30):
@@ -877,13 +881,39 @@ class MarketFeed:
 
         return False
 
-    def _is_market_holiday(self, today: dt_date) -> bool:
+    def _is_market_holiday_cached(self, today: dt_date) -> bool:
+        """Holiday lookup with no I/O.
+
+        The calendar is refreshed by _refresh_holidays_loop in a worker
+        thread. An empty cache means "not a holiday": a failed fetch must
+        never stop the feed on a real trading day.
+        """
         if today.weekday() >= 5:
             return True
-        if self._nse_holidays_fetched_date != today:
-            self._fetch_nse_holidays()
-            self._nse_holidays_fetched_date = today
         return today.isoformat() in self._nse_holidays_cache
+
+    async def _refresh_holidays_loop(self) -> None:
+        """Keep the NSE holiday calendar warm without blocking the loop.
+
+        _fetch_nse_holidays uses urllib with a 10 s timeout; running it from
+        the watchdog could freeze the event loop for the whole timeout — the
+        exact failure class that took the bot down on 2026-11-18.
+        """
+        while self._running:
+            try:
+                today = datetime.now(_IST).date()
+                if self._nse_holidays_fetched_date != today:
+                    await asyncio.to_thread(self._fetch_nse_holidays)
+                    if self._nse_holidays_cache:
+                        self._nse_holidays_fetched_date = today
+                        log.info("Holiday calendar loaded: %d NSE holidays",
+                                 len(self._nse_holidays_cache))
+                await asyncio.sleep(6 * 3600)
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                log.exception("holiday calendar refresh failed")
+                await asyncio.sleep(600)
 
     def _fetch_nse_holidays(self):
         url = "https://api.upstox.com/v2/market/holidays"
