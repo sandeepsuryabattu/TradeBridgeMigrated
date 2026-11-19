@@ -522,12 +522,13 @@ class TradeManager:
         try:
             und = str(signal.get("underlying") or signal.get("index") or "").upper()
             strategy = self.get_strategy(und)
-            if und == "NIFTY":
-                try:
-                    lots = max(1, int(strategy.get("lots") or self.lot_size))
-                except (ValueError, TypeError):
-                    lots = self.lot_size
-            else:
+            # Use the resolved desk scope (EQUITY / GOLDM / COMMODITY / ...)
+            # so per-underlying lot sizes actually apply. Previously only
+            # NIFTY was honoured; every other book silently used the global
+            # default (50 lots), doubling or 25x-ing the intended size.
+            try:
+                lots = max(1, int(strategy.get("lots") or self.lot_size))
+            except (ValueError, TypeError):
                 lots = self.lot_size
             result = await self.paper_trader.place_order(
                 signal, signal_id,
@@ -547,12 +548,9 @@ class TradeManager:
         try:
             und = str(signal.get("underlying") or signal.get("index") or "").upper()
             strategy = self.get_strategy(und)
-            if und == "NIFTY":
-                try:
-                    lots = max(1, int(strategy.get("lots") or self.lot_size))
-                except (ValueError, TypeError):
-                    lots = self.lot_size
-            else:
+            try:
+                lots = max(1, int(strategy.get("lots") or self.lot_size))
+            except (ValueError, TypeError):
                 lots = self.lot_size
             result = await self.real_trader.place_order(
                 signal, signal_id,

@@ -106,7 +106,7 @@
     "entryTimerMins": 10,
     "exitTimerMins": 60,
     "signalTrailInitialSL": "points_from_ltp",
-    "signalTrailInitialSLPoints": 2.0,
+    "signalTrailInitialSLPoints": 4.0,
     "entrySlippage": 0.0,
     "exitSlippage": 1.0,
     "slMode": "signal_trail",
