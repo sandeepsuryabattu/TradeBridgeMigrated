@@ -45,7 +45,6 @@ class Config:
     # Trading
     TRADING_MODE = os.getenv("TRADING_MODE", "paper")  # paper | real
     DEFAULT_LOT_SIZE = _int_env("DEFAULT_LOT_SIZE", 20)
-    MAX_RISK_PER_TRADE = _float_env("MAX_RISK_PER_TRADE", 5000.0)
 
     # Tick persistence (ticks.db) — False by default. Live trading uses
     # in-memory LTP only; the live bot never reads ticks.db. Offline
