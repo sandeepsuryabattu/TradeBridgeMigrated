@@ -101,6 +101,10 @@ STRATEGY_DEFAULTS = {
     "exitTimerMins":             10,
     "signalTrailInitialSL":      "telegram",
     "signalTrailInitialSLPoints": 5.0,
+    # Exit slippage has no field in the dashboard modal; it still needs an
+    # explicit seed so NEW scopes match the 1.0 previously implied by the
+    # request model instead of silently falling through to a reader default.
+    "exitSlippage":              1.0,
 }
 
 
@@ -1277,17 +1281,24 @@ async def set_lot_size(req: LotSizeRequest):
 
 @app.post("/api/settings/strategy", dependencies=[Depends(require_api_token)])
 async def set_strategy(req: StrategyRequest):
-    data = req.dict()
+    # exclude_unset: the dashboard does not render every field (it has no
+    # exit-slippage input), so a Pydantic-filled default would silently
+    # overwrite the operator's value on every save. Only write what the
+    # client actually sent, layered over the scope's existing config.
+    data = req.dict(exclude_unset=True)
     raw_scope = str(data.pop("scope", "default") or "default").upper()
     from .trade_manager import _STRATEGY_SCOPES
     scope = raw_scope if raw_scope in _STRATEGY_SCOPES else "default"
     strategies = getattr(manager, "strategies", None) or {"default": manager.strategy}
-    strategies[scope] = {**STRATEGY_DEFAULTS, **data}
+    current = strategies.get(scope)
+    current = current if isinstance(current, dict) else {}
+    strategies[scope] = {**STRATEGY_DEFAULTS, **current, **data}
     manager.strategies = strategies
     if scope == "default":
         manager.strategy = strategies["default"]
-        if req.lots and req.lots != manager.lot_size:
-            manager.set_lot_size(req.lots)
+        lots = data.get("lots")
+        if lots and lots != manager.lot_size:
+            manager.set_lot_size(lots)
     else:
         # Keep default alias untouched; scoped lots live inside their scope.
         manager.strategy = strategies.get("default", manager.strategy)

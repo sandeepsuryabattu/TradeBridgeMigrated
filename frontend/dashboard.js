@@ -2925,12 +2925,15 @@ function syncStrategyModalToState() {
 
 function populateLotDropdown() {
     const sel = $('#strategy-lots-select');
-    if (!sel || sel.options.length > 0) return;
-    for (let i = 1; i <= 50; i++) {
-        const opt = document.createElement('option');
-        opt.value = i;
-        opt.textContent = `${i} Lot${i > 1 ? 's' : ''}`;
-        sel.appendChild(opt);
+    if (!sel) return;
+    const want = Math.max(50, parseInt(scopeConfig(currentScope()).lots) || 1);
+    if (sel.options.length < want) {
+        for (let i = sel.options.length + 1; i <= want; i++) {
+            const opt = document.createElement('option');
+            opt.value = i;
+            opt.textContent = `${i} Lot${i > 1 ? 's' : ''}`;
+            sel.appendChild(opt);
+        }
     }
 }
 
@@ -3109,6 +3112,9 @@ function bindStrategyModal() {
             entryTimerMins, exitTimerMins,
             signalTrailInitialSL, signalTrailInitialSLPoints,
             entrySlippage,
+            // No input for this one — carry the scope's current value so a
+            // save can never reset it to a default the operator never chose.
+            exitSlippage: scopeConfig(scope).exitSlippage,
             slMode,
             snapLevels,
             snapTrailAfterL3,
