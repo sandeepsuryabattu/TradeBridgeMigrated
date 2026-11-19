@@ -71,6 +71,8 @@ def _save_state() -> None:
                               "regime": st.get("regime", "EARLY"),
                               "regime_dir": st.get("regime_dir"),
                               "regime_locked": bool(st.get("regime_locked")),
+                              "regime_checked_ts": st.get("regime_checked_ts", 0.0),
+                              "regime_flips": int(st.get("regime_flips", 0) or 0),
                               "regime_detail": st.get("regime_detail", []),
                               "scratches": st.get("scratches", 0),
                               "silent": bool(st.get("silent")),
@@ -128,6 +130,9 @@ def _restore_state() -> None:
                     S["regime"] = snap.get("regime", "EARLY")
                     S["regime_dir"] = snap.get("regime_dir")
                     S["regime_locked"] = bool(snap.get("regime_locked"))
+                    S["regime_checked_ts"] = float(
+                        snap.get("regime_checked_ts", 0.0) or 0.0)
+                    S["regime_flips"] = int(snap.get("regime_flips", 0) or 0)
                     S["regime_detail"] = snap.get("regime_detail", [])
                     S["scratches"] = int(snap.get("scratches", 0) or 0)
                     S["silent"] = bool(snap.get("silent"))
@@ -1181,6 +1186,7 @@ def _update_regime(S: Dict[str, Any], bars, now_ts: float) -> Dict[str, Any]:
     UNDECIDED mornings are treated as chop (conservative). Never raises.
     """
     from . import day_regime as rg
+    prev = (S.get("regime"), S.get("regime_dir"), bool(S.get("regime_locked")))
     try:
         if not S.get("regime_locked") and len(bars) >= REGIME_LOCK_BARS:
             out = rg.classify(bars[:REGIME_LOCK_BARS])
@@ -1216,6 +1222,12 @@ def _update_regime(S: Dict[str, Any], bars, now_ts: float) -> Dict[str, Any]:
                     S["regime_detail"] = [out["reason"]]
     except Exception:
         log.exception("regime update failed")
+    else:
+        now = (S.get("regime"), S.get("regime_dir"), bool(S.get("regime_locked")))
+        if now != prev:
+            # Rare (lock, downgrade, flip) but must reach disk: the once-a-day
+            # flip cap is enforced from restored state after a restart.
+            _save_state()
     return {"label": S.get("regime", "EARLY"), "direction": S.get("regime_dir")}
 
 
