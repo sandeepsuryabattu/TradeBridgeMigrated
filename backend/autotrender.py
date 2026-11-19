@@ -770,6 +770,7 @@ BREAKOUT_EPISODE_SECS = 1800    # a fresh breakout jumps cooldown only if no
 REGIME_LOCK_BARS = 45           # morning label locks when the tape is this long
 REGIME_RECHECK_SECS = 900       # re-verify a trend-day thesis this often
 REGIME_MIN_DENSITY = 0.5        # bars per session-minute; thinner tapes are
+REGIME_MAX_FLIPS = 1            # at most one day-regime reversal relabel
                                 # unreadable longer -> chop rules while EARLY
 SCHED_SYMBOL = "NIFTY"
 SCHED_WIDTH = 9                 # strikes each side of ATM for the snapshot
@@ -847,13 +848,15 @@ _sched: Dict[str, Dict[str, Any]] = {}
 
 def _st(sym: str) -> Dict[str, Any]:
     return _sched.setdefault(sym, {
+        "symbol": sym,
         "day": None, "count": 0, "last_ts": 0.0, "last_bias": None,
         "last_breakout": False, "last_breakout_ts": 0.0,
         "chain_keys": [], "prev_rows": [],
         "prev_vix": None, "log": _deque(maxlen=120),
         # Regime era: morning label + kill rules (reset daily below).
         "regime": "EARLY", "regime_dir": None, "regime_locked": False,
-        "regime_checked_ts": 0.0, "scratches": 0, "silent": False,
+        "regime_checked_ts": 0.0, "regime_flips": 0,
+        "scratches": 0, "silent": False,
         "fires": [], "shadows": [], "shadow_stats": {"n": 0, "wins": 0},
     })
 # Last successful live snapshot for the dashboard (GET /api/autotrender/live).
@@ -1137,6 +1140,40 @@ def _past_entry_cutoff(now: Optional[datetime] = None,
     return (t.hour, t.minute) >= cutoff_hm
 
 
+def _reversal_evidence(bars, day_dir) -> Dict[str, Any]:
+    """All-of test for a confirmed day-regime reversal.
+
+    A mild pullback only downgrades the day to CHOP (reclaim-only entries).
+    Relabelling the whole day in the opposite direction demands that the tape
+    has actually flipped: EMA stack, VWAP side, resampled HTF and a
+    full-strength trend score all pointing against the morning thesis.
+    Never raises.
+    """
+    from . import at_models as models
+    try:
+        want = "BEARISH" if day_dir == "BULLISH" else "BULLISH"
+        sign = -1 if want == "BEARISH" else 1
+        vwap = models.session_vwap(bars)
+        trend = models.trend_score(bars, vwap)
+        parts = trend.get("parts") or {}
+        htf = models.higher_tf_bias(bars)
+        ema_ok = parts.get("ema_stack") == sign
+        vwap_ok = parts.get("vwap_side") == sign
+        htf_ok = htf.get("bias") == ("BEAR" if want == "BEARISH" else "BULL")
+        strong = abs(int(trend.get("score") or 0)) >= 2
+        confirmed = bool(ema_ok and vwap_ok and htf_ok and strong)
+        bits = [f"ema={'ok' if ema_ok else 'no'}",
+                f"vwap={'ok' if vwap_ok else 'no'}",
+                f"htf={htf.get('bias')}",
+                f"trend={trend.get('score')}"]
+        return {"confirmed": confirmed, "want": want,
+                "reason": ("confirmed " if confirmed else "not confirmed ")
+                          + ", ".join(bits)}
+    except Exception:
+        log.exception("reversal evidence failed")
+        return {"confirmed": False, "want": None, "reason": "evidence error"}
+
+
 def _update_regime(S: Dict[str, Any], bars, now_ts: float) -> Dict[str, Any]:
     """Lock the morning label at REGIME_LOCK_BARS, recheck trend theses.
 
@@ -1161,9 +1198,22 @@ def _update_regime(S: Dict[str, Any], bars, now_ts: float) -> Dict[str, Any]:
             out = rg.recheck("TREND-DAY-CANDIDATE", S.get("regime_dir"), bars)
             S["regime_checked_ts"] = now_ts
             if out["flip"]:
-                S["regime"] = "CHOP"
-                S["regime_dir"] = None
-                S["regime_detail"] = [out["reason"]]
+                prior = S.get("regime_dir")
+                ev = _reversal_evidence(bars, prior)
+                if ev["confirmed"] and S.get("regime_flips", 0) < REGIME_MAX_FLIPS:
+                    # The morning thesis is not just dead — the tape has
+                    # reversed. Relabel in the new direction (once per day)
+                    # instead of forcing chop-grade reclaims on the way down.
+                    S["regime"] = "TREND-DAY-CANDIDATE"
+                    S["regime_dir"] = ev["want"]
+                    S["regime_flips"] = S.get("regime_flips", 0) + 1
+                    S["regime_detail"] = [f"reversal day: {ev['reason']}"]
+                    log.info("regime flip [%s]: %s day -> %s day (%s)",
+                             S.get("symbol", "?"), prior, ev["want"], ev["reason"])
+                else:
+                    S["regime"] = "CHOP"
+                    S["regime_dir"] = None
+                    S["regime_detail"] = [out["reason"]]
     except Exception:
         log.exception("regime update failed")
     return {"label": S.get("regime", "EARLY"), "direction": S.get("regime_dir")}
@@ -1352,6 +1402,7 @@ async def scheduler_tick(now: Optional[datetime] = None,
         S["day"], S["count"] = day, 0
         S["regime"], S["regime_dir"] = "EARLY", None
         S["regime_locked"], S["regime_checked_ts"] = False, 0.0
+        S["regime_flips"] = 0
         S["scratches"], S["silent"], S["fires"] = 0, False, []
         S["shadows"], S["shadow_stats"] = [], {"n": 0, "wins": 0}
     # No count caps by design: the score bar (75+) is the only quota.

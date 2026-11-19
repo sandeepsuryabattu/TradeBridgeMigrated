@@ -189,13 +189,19 @@ def recheck(prior_label: str, direction: Optional[str],
     """
     if prior_label != "TREND-DAY-CANDIDATE" or not bars:
         return {"flip": False, "label": prior_label, "reason": "no thesis"}
+    # Accept both vocabularies: callers pass BULLISH/BEARISH (regime state),
+    # classify() emits UP/DOWN. Before this normalisation the comparison below
+    # never matched and the trend-day thesis could never be marked dead.
+    d = {"BULLISH": "UP", "BEARISH": "DOWN"}.get(direction or "", direction)
+    if d not in ("UP", "DOWN"):
+        return {"flip": False, "label": prior_label, "reason": "no direction"}
     vw = _session_vwap(bars)
     if vw is None or vw <= 0:
         return {"flip": False, "label": prior_label, "reason": "no vwap"}
     last = _closes(bars)[-1]
     tol = vw * 0.0005
-    dead = ((direction == "UP" and last < vw - tol)
-            or (direction == "DOWN" and last > vw + tol))
+    dead = ((d == "UP" and last < vw - tol)
+            or (d == "DOWN" and last > vw + tol))
     if dead:
         return {"flip": True, "label": "CHOP",
                 "reason": f"thesis dead: price {last:.1f} wrong side of "
