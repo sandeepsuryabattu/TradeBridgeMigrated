@@ -31,7 +31,7 @@ PATCHES APPLIED:
 import asyncio
 import re
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, time as dt_time
 from enum import Enum
 from typing import Optional, Callable
 
@@ -40,6 +40,14 @@ from .instruments import round_tick
 from .order_tune import build_tune, tune_to_json, parse_tune_json, TUNE_FIELDS, sane_position_tick
 
 log = logging.getLogger(__name__)
+
+# Session close (IST): equities/indices 15:30, MCX 23:30. Paper positions
+# used to outlive the bell (SL or the 60-min timer was the only exit), so a
+# late entry exited at a frozen post-close price and polluted the P&L.
+_IST = timezone(timedelta(hours=5, minutes=30))
+_MARKET_CLOSE = dt_time(15, 30)
+_MCX_CLOSE = dt_time(23, 30)
+EOD_EXIT_MINUTES_BEFORE = 5
 
 # Pre-compiled regex for symbol matching — avoids recompile on every tick
 # Supports 4-6 digit strikes (SENSEX moved beyond 5-digit-only range)
@@ -99,6 +107,10 @@ class PaperTrader:
         # [FIX #15] Timer state + lock — prevents bounce-timer and SL-timer concurrent fire
         self._timer_lock  = asyncio.Lock()
         self._timer_state = _TimerState.IDLE
+
+        # EOD square-off markers, keyed (date, "eq"|"mcx") — survives a
+        # restart within the same session without double-closing.
+        self._eod_done: set = set()
 
     def set_active_mode_fn(self, fn: Callable):
         """fn() returns the current trading mode ('paper'/'real').
@@ -1106,6 +1118,50 @@ class PaperTrader:
             "trading_symbol": symbol,
             "message":       f"Order already {actual_status}",
         }
+
+    # ── EOD square-off ─────────────────────────────────────────────────────────
+
+    async def check_eod(self) -> None:
+        """Auto-close paper positions before each market's close.
+
+        Mirrors RealTrader.check_eod: equity/index books square off five
+        minutes before 15:30 IST, MCX five minutes before 23:30, each in its
+        own window. Date-keyed so a tight loop or a restart cannot close the
+        same session twice.
+        """
+        now = datetime.now(_IST)
+        today = now.date().isoformat()
+        self._eod_done = {k for k in self._eod_done if k[0] == today}
+        for tag, close_t, is_mcx in (("eq", _MARKET_CLOSE, False),
+                                     ("mcx", _MCX_CLOSE, True)):
+            key = (today, tag)
+            if key in self._eod_done:
+                continue
+            close_dt = now.replace(hour=close_t.hour, minute=close_t.minute,
+                                   second=0, microsecond=0)
+            start_dt = close_dt - timedelta(minutes=EOD_EXIT_MINUTES_BEFORE)
+            if not (start_dt <= now < close_dt):
+                continue
+            targets = [
+                pos for pos in list(self._open_positions)
+                if pos.get("status") == "open"
+                and (str(pos.get("exchange_segment") or "") == "mcx_fo") == is_mcx
+            ]
+            for pos in targets:
+                try:
+                    await self.close_position(
+                        pos["id"],
+                        exit_price=pos.get("current_price",
+                                           pos.get("entry_price", 0)),
+                        exit_reason="eod",
+                    )
+                except Exception:
+                    log.exception("EOD: failed to close paper position %s",
+                                  pos.get("id"))
+            self._eod_done.add(key)
+            if targets:
+                log.warning("EOD: squared off %d %s paper position(s)",
+                            len(targets), "MCX" if is_mcx else "equity/index")
 
     # ── Kill switch ───────────────────────────────────────────────────────────
 

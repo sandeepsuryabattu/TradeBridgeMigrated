@@ -698,7 +698,7 @@ class TradeManager:
             # Rehydrate real trader state from DB
             await self.real_trader.rehydrate_from_db()
             # Start background tasks for real trading
-            self._start_real_background_tasks()
+            self._start_eod_loop()
         return result
 
     def download_contracts(self, force: bool = False):
@@ -777,9 +777,10 @@ class TradeManager:
 
     # ── Background Tasks ──────────────────────────────────────────────────────
 
-    def _start_real_background_tasks(self):
-        """Launch EOD-check loop for real trading."""
+    def _start_eod_loop(self):
+        """Launch the EOD-check loop (paper and real)."""
         if self._real_eod_task is None or self._real_eod_task.done():
+            log.info("EOD square-off loop started (mode=%s)", self.mode)
             self._real_eod_task = asyncio.ensure_future(self._eod_loop())
 
     async def _eod_loop(self):
@@ -789,6 +790,8 @@ class TradeManager:
                 await asyncio.sleep(60)
                 if self.mode == "real":
                     await self.real_trader.check_eod()
+                else:
+                    await self.paper_trader.check_eod()
             except asyncio.CancelledError:
                 break
             except Exception:

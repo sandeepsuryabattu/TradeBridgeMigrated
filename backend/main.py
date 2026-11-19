@@ -445,6 +445,9 @@ async def lifespan(app: FastAPI):
         await manager.real_trader.rehydrate_from_db()
     except Exception:
         log.exception("Real trader rehydrate failed on startup")
+    # Paper positions also need a session-close square-off; previously this
+    # loop only started after a real-mode login.
+    manager._start_eod_loop()
     manager.set_ws_broadcast(ws_manager.broadcast)
     async def _gated_process_message(text, sender, timestamp):
         """Gate process_message on the stop_trading flag.
@@ -607,7 +610,7 @@ async def lifespan(app: FastAPI):
 
                 # [FIX #29] Rehydrate real trader state + background tasks on auto-login
                 await manager.real_trader.rehydrate_from_db()
-                manager._start_real_background_tasks()
+                manager._start_eod_loop()
             else:
                 manager.kotak_login_state      = "login_failed"
                 manager.kotak_last_login_error = login_result.get("message")
