@@ -1611,7 +1611,9 @@ function getOpsChecks() {
         checks.push({ label: 'Log Rotation', ok: sev === 'ok', warn: false, severity: sev,
             detail: lr.ok
                 ? `ok (${lr.su || '—'}) · last run ${fmtAge(lr.age_secs)} ago`
-                : `MISMATCH: su=${lr.su || '—'} but logs are ${lr.log_owner || '—'}` });
+                : (lr.su === lr.log_owner
+                    ? `Timed out / failed · last run ${fmtAge(lr.age_secs)} ago`
+                    : `MISMATCH: su=${lr.su || '—'} but logs are ${lr.log_owner || '—'}`) });
     }
 
     // Port exposure
