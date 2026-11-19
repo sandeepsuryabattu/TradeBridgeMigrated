@@ -146,9 +146,34 @@ document.addEventListener('DOMContentLoaded', () => {
     fetchNSEHolidays();
     setInterval(() => {
         updateHealthBadge();
+        updateOpsBadge();
         const panel = document.getElementById('health-panel');
         if (panel && panel.style.display !== 'none') renderHealthChecks();
+        const ops = document.getElementById('ops-panel');
+        if (ops && ops.style.display !== 'none') renderOpsChecks();
     }, 10000);
+
+    // Runtime figures (loop lag, queue, feeds, candles, process) — cheap
+    // in-memory payload, so 15 s keeps the panel honest without load.
+    const pollRuntime = () => fetch(`${API_BASE}/api/status`)
+        .then(r => r.ok ? r.json() : null)
+        .then(d => {
+            if (!d) return;
+            if (d.runtime) healthState.runtime = d.runtime;
+            if (typeof d.market_open === 'boolean') healthState.marketOpen = d.market_open;
+            if (typeof d.feed_connected === 'boolean') healthState.feedConnected = d.feed_connected;
+        })
+        .catch(() => {});
+    pollRuntime();
+    setInterval(pollRuntime, 15000);
+
+    // Host + security facts, refreshed by host-health.timer every 60 s.
+    const pollOps = () => fetch(`${API_BASE}/api/health/ops`)
+        .then(r => r.ok ? r.json() : null)
+        .then(d => { opsState.data = d; opsState.fetchedAt = Date.now(); })
+        .catch(() => { opsState.data = null; });
+    pollOps();
+    setInterval(pollOps, 30000);
     // engine-status runs sync pattern detection per book — poll it slowly,
     // the scheduler flag changes at most once a day. One immediate fetch so
     // the row is not yellow for the first minute after page load.
@@ -1198,7 +1223,11 @@ const healthState = {
     feedConnected: null,
     schedulerRunning: null,
     marketOpen: null,
+    runtime: null,
 };
+
+// Host + security facts from /api/health/ops (written by host-health.timer).
+const opsState = { data: null, fetchedAt: 0 };
 
 // NSE holidays fetched from Upstox — cached for the session
 let _nseHolidays = null;
@@ -1232,8 +1261,12 @@ function isMarketHours() {
 
 function toggleHealthPanel() {
     const panel = document.getElementById('health-panel');
+    const other = document.getElementById('ops-panel');
     panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
-    if (panel.style.display === 'block') renderHealthChecks();
+    if (panel.style.display === 'block') {
+        if (other) other.style.display = 'none';
+        renderHealthChecks();
+    }
 }
 
 function getHealthChecks() {
@@ -1410,16 +1443,229 @@ function getHealthChecks() {
         detail: state.stopTrading ? 'Stop trading is ON — no new orders will be placed' : 'Enabled',
     });
 
+    // 11-15. Engine runtime — the rows /api/health cannot give you, because
+    // a wedged event loop still answers that endpoint, just late.
+    checks.push(...getRuntimeChecks());
     return checks;
 }
 
-function renderHealthChecks() {
-    const container = document.getElementById('health-checks');
+function getRuntimeChecks() {
+    const rt = healthState.runtime;
+    const checks = [];
+    const inSession = healthState.marketOpen === true;
+
+    // Event loop lag
+    const loop = rt && rt.loop;
+    if (!loop || !loop.samples) {
+        checks.push({ label: 'Event Loop', ok: false, warn: true, severity: 'warn',
+            detail: 'No samples yet — waiting for the 1s sampler' });
+    } else {
+        // Severity from max, not p99: p99 of a 60-sample window discards a
+        // single 1 s hang, which is exactly the stall we need to see.
+        const sev = loop.max_ms >= 1000 ? 'crit' : loop.max_ms >= 250 ? 'warn' : 'ok';
+        checks.push({
+            label: 'Event Loop', ok: sev === 'ok', warn: sev === 'warn', severity: sev,
+            detail: `max ${loop.max_ms} ms · p99 ${loop.p99_ms} ms · p50 ${loop.p50_ms} ms (60s)`,
+        });
+    }
+
+    // Tick queue
+    const tq = rt && rt.tick_queue;
+    if (!tq || tq.error) {
+        checks.push({ label: 'Tick Pipeline', ok: false, warn: true, severity: 'warn',
+            detail: 'Queue stats unavailable' });
+    } else {
+        const pct = tq.max ? (tq.depth / tq.max * 100) : 0;
+        const sev = tq.drops_total > 0 ? 'crit' : pct >= 80 ? 'warn' : 'ok';
+        checks.push({
+            label: 'Tick Pipeline', ok: sev === 'ok', warn: sev === 'warn', severity: sev,
+            detail: `${tq.depth}/${tq.max} queued (${pct.toFixed(0)}%) · ${tq.drops_total} dropped`,
+        });
+    }
+
+    // Order feed liveness
+    const of = rt && rt.order_feed;
+    if (!of || of.error) {
+        checks.push({ label: 'Order Feed', ok: false, warn: true, severity: 'warn',
+            detail: 'Order-feed stats unavailable' });
+    } else {
+        const reconn = of.reconnects_1h || 0;
+        let sev, detail;
+        if (of.connected) {
+            sev = reconn > 4 ? 'warn' : 'ok';
+            detail = `Connected ${fmtAge(of.connect_age_secs)} · ${reconn} reconnect(s)/h`
+                + ` · ${of.msgs || 0} msgs`;
+        } else {
+            sev = inSession ? 'crit' : 'warn';
+            detail = inSession
+                ? 'DISCONNECTED during market hours'
+                : 'Disconnected — outside market hours';
+        }
+        if (of.last_close_code != null || of.last_close_reason) {
+            const code = of.last_close_code == null ? '' : `code ${of.last_close_code}`;
+            detail += ` · last close ${code} ${of.last_close_reason || ''}`.trimEnd();
+            if (of.last_close_age_secs != null) detail += ` (${fmtAge(of.last_close_age_secs)} ago)`;
+        }
+        checks.push({ label: 'Order Feed', ok: sev === 'ok', warn: sev === 'warn',
+            severity: sev, detail });
+    }
+
+    // Candle persistence — the loop-starvation failure mode from 2026-11-18
+    const cs = rt && rt.candles;
+    if (!cs || cs.error) {
+        checks.push({ label: 'Candle Persist', ok: false, warn: true, severity: 'warn',
+            detail: 'Candle stats unavailable' });
+    } else {
+        const age = cs.dirty_age_secs;
+        let sev = 'ok', detail;
+        if (age == null) {
+            detail = `${cs.symbols} symbols · ${cs.bars} bars · store clean`;
+        } else if (age >= 120) {
+            sev = 'crit';
+            detail = `FLUSH OVERDUE ${fmtAge(age)} · ${cs.symbols} symbols not on disk`;
+        } else if (age >= 60) {
+            sev = 'warn';
+            detail = `Flush lagging ${fmtAge(age)} · ${cs.symbols} symbols`;
+        } else {
+            detail = `${cs.symbols} symbols · ${cs.bars} bars · flushed ${fmtAge(age)} ago`;
+        }
+        checks.push({ label: 'Candle Persist', ok: sev === 'ok', warn: sev === 'warn',
+            severity: sev, detail });
+    }
+
+    // Process footprint
+    const pr = rt && rt.process;
+    if (!pr || pr.rss_mb == null) {
+        checks.push({ label: 'Process', ok: false, warn: true, severity: 'warn',
+            detail: 'Process stats unavailable' });
+    } else {
+        const sev = (pr.fds > 5000 || pr.rss_mb > 2048) ? 'crit'
+            : (pr.fds > 1000 || pr.rss_mb > 1024) ? 'warn' : 'ok';
+        checks.push({
+            label: 'Process', ok: sev === 'ok', warn: sev === 'warn', severity: sev,
+            detail: `RSS ${pr.rss_mb} MB · ${pr.fds} fds · ${pr.threads} threads`
+                + ` · CPU ${pr.cpu_pct == null ? '—' : pr.cpu_pct + '%'}`,
+        });
+    }
+    return checks;
+}
+
+function getOpsChecks() {
+    const d = opsState.data;
+    if (!d || !d.available) {
+        return [{ label: 'Host Health', ok: false, warn: true, severity: 'warn',
+            detail: (d && d.reason) || 'Not fetched yet — host-health.timer' }];
+    }
+    const h = d.host || {};
+    const checks = [];
+    const val = (x, fb = '—') => (x === null || x === undefined ? fb : x);
+
+    // Disk + inodes
+    {
+        const pct = h.disk_used_pct;
+        const sev = pct == null ? 'warn' : pct >= 95 ? 'crit' : pct >= 85 ? 'warn' : 'ok';
+        checks.push({ label: 'Disk', ok: sev === 'ok', warn: sev === 'warn', severity: sev,
+            detail: `${val(pct)}% used · ${val(h.disk_free_gb)} GB free · inodes ${val(h.inode_used_pct)}%` });
+    }
+
+    // Memory
+    {
+        const mb = h.mem_available_mb;
+        const sev = mb == null ? 'warn' : mb < 512 ? 'crit' : mb < 1024 ? 'warn' : 'ok';
+        checks.push({ label: 'Memory', ok: sev === 'ok', warn: sev === 'warn', severity: sev,
+            detail: `${val(mb)} MB available of ${val(h.mem_total_mb)} MB · swap ${val(h.swap_used_mb)} MB` });
+    }
+
+    // Load
+    {
+        const l1 = h.load1, cores = h.cores;
+        const sev = l1 == null || !cores ? 'warn'
+            : l1 > cores * 2 ? 'crit' : l1 > cores ? 'warn' : 'ok';
+        checks.push({ label: 'Load', ok: sev === 'ok', warn: sev === 'warn', severity: sev,
+            detail: `${val(l1)} on ${val(cores)} cores · up ${fmtAge(h.uptime_secs)}` });
+    }
+
+    // TLS certificate
+    {
+        const days = (d.cert || {}).days_left;
+        const sev = days == null ? 'warn' : days < 7 ? 'crit' : days < 14 ? 'warn' : 'ok';
+        checks.push({ label: 'TLS Cert', ok: sev === 'ok', warn: sev === 'warn', severity: sev,
+            detail: days == null ? 'Cert unreadable' : `${days} days left` });
+    }
+
+    // Clock
+    {
+        const c = d.clock || {};
+        const accMs = c.accuracy_us == null ? null : c.accuracy_us / 1000;
+        const sev = c.synced === false ? 'crit'
+            : accMs == null ? 'warn' : accMs > 1000 ? 'crit' : accMs > 100 ? 'warn' : 'ok';
+        checks.push({ label: 'Clock (NTP)', ok: sev === 'ok', warn: sev === 'warn', severity: sev,
+            detail: c.synced === false ? 'NOT SYNCHRONISED'
+                : `synced · root distance ${accMs == null ? '—' : accMs.toFixed(1)} ms` });
+    }
+
+    // Log rotation
+    {
+        const lr = d.logrotate || {};
+        const sev = lr.ok ? 'ok' : 'crit';
+        checks.push({ label: 'Log Rotation', ok: sev === 'ok', warn: false, severity: sev,
+            detail: lr.ok
+                ? `ok (${lr.su || '—'}) · last run ${fmtAge(lr.age_secs)} ago`
+                : `MISMATCH: su=${lr.su || '—'} but logs are ${lr.log_owner || '—'}` });
+    }
+
+    // Port exposure
+    {
+        const exposed = (d.ports || {}).port_8001_exposed;
+        const sev = exposed === true ? 'crit' : exposed === false ? 'ok' : 'warn';
+        checks.push({ label: 'Port 8001', ok: sev === 'ok', warn: sev === 'warn', severity: sev,
+            detail: exposed === true ? 'EXPOSED on a public interface' : 'Loopback only' });
+    }
+
+    // fail2ban
+    {
+        const f = d.fail2ban || {};
+        const sev = (f.jails || 0) < 1 ? 'warn' : 'ok';
+        checks.push({ label: 'fail2ban', ok: sev === 'ok', warn: sev === 'warn', severity: sev,
+            detail: `${val(f.jails)} jail(s) · ${val(f.banned)} banned` });
+    }
+
+    // Failed systemd units
+    {
+        const n = d.failed_units;
+        const sev = n == null ? 'warn' : n > 0 ? 'warn' : 'ok';
+        checks.push({ label: 'Systemd', ok: sev === 'ok', warn: sev === 'warn', severity: sev,
+            detail: n == null ? 'Unknown' : n > 0 ? `${n} failed unit(s)` : 'No failed units' });
+    }
+    return checks;
+}
+
+function fmtAge(secs) {
+    if (secs === null || secs === undefined || isNaN(secs)) return '—';
+    if (secs < 90) return `${Math.round(secs)}s`;
+    if (secs < 5400) return `${Math.round(secs / 60)}m`;
+    if (secs < 172800) return `${(secs / 3600).toFixed(1)}h`;
+    return `${(secs / 86400).toFixed(1)}d`;
+}
+
+function severityOf(c) {
+    if (c.severity === 'info') return 'info';
+    if (c.severity === 'warn' || c.warn) return 'warn';
+    if (c.severity === 'crit' || !c.ok) return 'crit';
+    return 'ok';
+}
+
+function renderChecksInto(containerId, checks) {
+    const container = document.getElementById(containerId);
     if (!container) return;
-    const checks = getHealthChecks();
     container.innerHTML = checks.map(c => {
-        const color = c.warn ? 'var(--yellow, #f59e0b)' : (c.ok ? 'var(--green)' : 'var(--red)');
-        const icon = c.warn ? '⚠️' : (c.ok ? '✅' : '❌');
+        const sev = severityOf(c);
+        const color = sev === 'crit' ? 'var(--red)'
+            : sev === 'warn' ? 'var(--yellow, #f59e0b)'
+            : sev === 'info' ? 'var(--text-muted)'
+            : 'var(--green)';
+        const icon = sev === 'crit' ? '❌' : sev === 'warn' ? '⚠️'
+            : sev === 'info' ? 'ℹ️' : '✅';
         return `<div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--bg);border-radius:6px;border:1px solid var(--border)">
             <span style="font-size:14px">${icon}</span>
             <div>
@@ -1428,16 +1674,44 @@ function renderHealthChecks() {
             </div>
         </div>`;
     }).join('');
+}
+
+function paintBadge(id, checks) {
+    const badge = document.getElementById(id);
+    if (!badge) return;
+    const sevs = checks.map(severityOf);
+    badge.className = 'badge ' + (sevs.includes('crit') ? 'badge-disconnected'
+        : sevs.includes('warn') ? 'badge-warn' : 'badge-connected');
+}
+
+function renderHealthChecks() {
+    renderChecksInto('health-checks', getHealthChecks());
     updateHealthBadge();
 }
 
+function renderOpsChecks() {
+    renderChecksInto('ops-checks', getOpsChecks());
+    updateOpsBadge();
+}
+
+function toggleOpsPanel() {
+    const panel = document.getElementById('ops-panel');
+    const other = document.getElementById('health-panel');
+    if (!panel) return;
+    const open = panel.style.display === 'none';
+    panel.style.display = open ? 'block' : 'none';
+    if (open) {
+        if (other) other.style.display = 'none';
+        renderOpsChecks();
+    }
+}
+
 function updateHealthBadge() {
-    const checks = getHealthChecks();
-    const anyFail = checks.some(c => !c.ok && !c.warn);
-    const anyWarn = checks.some(c => c.warn);
-    const badge = document.getElementById('badge-health');
-    if (!badge) return;
-    badge.className = 'badge ' + (anyFail ? 'badge-disconnected' : anyWarn ? 'badge-warn' : 'badge-connected');
+    paintBadge('badge-health', getHealthChecks());
+}
+
+function updateOpsBadge() {
+    paintBadge('badge-ops', getOpsChecks());
 }
 // ────────────────────────────────────────────────────────────────────────────
 function renderAll() {

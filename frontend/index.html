@@ -122,10 +122,17 @@
                 <span id="badge-health" class="badge badge-disconnected" style="cursor:pointer" onclick="toggleHealthPanel()">
                     <span class="badge-dot"></span><span class="badge-health-label"> Health</span>
                 </span>
+                <span id="badge-ops" class="badge badge-disconnected" style="cursor:pointer" onclick="toggleOpsPanel()">
+                    <span class="badge-dot"></span><span class="badge-health-label"> Ops</span>
+                </span>
                 <span id="header-balance" class="header-balance" style="display:none;"></span>
             </div>
             <div id="health-panel" style="display:none;position:absolute;top:52px;left:0;right:0;background:var(--bg-card);border-bottom:1px solid var(--border);padding:12px 20px;z-index:100;box-shadow:0 4px 12px rgba(0,0,0,0.3)">
                 <div id="health-checks" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px"></div>
+            </div>
+            <div id="ops-panel" style="display:none;position:absolute;top:52px;left:0;right:0;background:var(--bg-card);border-bottom:1px solid var(--border);padding:12px 20px;z-index:100;box-shadow:0 4px 12px rgba(0,0,0,0.3)">
+                <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:8px;letter-spacing:.5px">HOST &amp; SECURITY — 60s sampler</div>
+                <div id="ops-checks" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px"></div>
             </div>
             <!-- Stop Trading — always visible on desktop, hidden on mobile (shown in hamburger) -->
             <button class="btn btn-stop-trading" id="btn-stop-trading-header" title="Toggle stop trading">
@@ -873,7 +880,7 @@
     <!-- ── Toast Container ── -->
     <div id="toast-container"></div>
 
-    <script src="dashboard.js?v=39"></script>
+    <script src="dashboard.js?v=40"></script>
     <script src="performance.js?v=2"></script>
 </body>
 

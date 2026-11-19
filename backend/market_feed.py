@@ -112,6 +112,17 @@ class MarketFeed:
         self._watchdog_task: asyncio.Task | None = None
         self._sfeed_ws = None
 
+        # OrderFeed liveness. The socket drops every ~14 min in practice, so
+        # connect age and the close code are the only way to tell "idle" from
+        # "flapping". Bounded list of connect times keeps reconnects/hour cheap.
+        self._of_ws = None
+        self._of_connects: list[float] = []
+        self._of_msgs: int = 0
+        self._of_last_msg_at: float = 0.0
+        self._of_last_close_code = None
+        self._of_last_close_reason: str = ""
+        self._of_last_close_at: float = 0.0
+
     @property
     def is_running(self) -> bool:
         return self._running
@@ -126,6 +137,27 @@ class MarketFeed:
         """
         ws = self._sfeed_ws
         return bool(ws and getattr(ws, "is_connected", False))
+
+    def order_feed_stats(self) -> dict:
+        """OrderFeed connection state for the dashboard. Never raises."""
+        now = time.time()
+        conn_at = self._of_connects[-1] if self._of_connects else 0.0
+        recent = [t for t in self._of_connects if now - t <= 3600]
+        return {
+            "connected": bool(self._of_ws
+                              and getattr(self._of_ws, "is_connected", False)),
+            "connected_at": conn_at or None,
+            "connect_age_secs": round(now - conn_at, 1) if conn_at else None,
+            "reconnects_1h": max(0, len(recent) - 1),
+            "connects": len(self._of_connects),
+            "msgs": self._of_msgs,
+            "last_msg_age_secs": (round(now - self._of_last_msg_at, 1)
+                                  if self._of_last_msg_at else None),
+            "last_close_code": self._of_last_close_code,
+            "last_close_reason": (self._of_last_close_reason or None),
+            "last_close_age_secs": (round(now - self._of_last_close_at, 1)
+                                    if self._of_last_close_at else None),
+        }
 
     @property
     def seconds_since_last_tick(self) -> float:
@@ -396,8 +428,12 @@ class MarketFeed:
                 async with self.kotak.client.create_order_feed() as ws:
                     log.info("OrderFeed websocket connected")
                     _of_t0, _of_msgs = time.time(), 0
+                    self._of_ws = ws
+                    self._of_connects.append(_of_t0)
+                    self._of_connects = self._of_connects[-50:]
                     async for message in ws:
                         _of_msgs += 1
+                        self._of_last_msg_at = time.time()
                         if not self._running:
                             break
                         
@@ -427,12 +463,17 @@ class MarketFeed:
                     # and the close frame before __aexit__ clears the socket.
                     if self._running:
                         _raw = getattr(ws, "_ws", None)
+                        self._of_msgs = _of_msgs
+                        self._of_last_close_code = getattr(_raw, "close_code", None)
+                        self._of_last_close_reason = (
+                            getattr(_raw, "close_reason", "") or "")
+                        self._of_last_close_at = time.time()
                         log.info(
                             "OrderFeed websocket closed after %.0fs "
                             "(%d msgs, code=%s reason=%r) — reconnecting",
                             time.time() - _of_t0, _of_msgs,
-                            getattr(_raw, "close_code", None),
-                            getattr(_raw, "close_reason", "") or "",
+                            self._of_last_close_code,
+                            self._of_last_close_reason,
                         )
                 # Back off briefly so a server that closes immediately can't
                 # turn this into a hot reconnect loop.
@@ -442,6 +483,10 @@ class MarketFeed:
                 break
             except Exception as e:
                 if self._running:
+                    self._of_ws = None
+                    self._of_last_close_code = None
+                    self._of_last_close_reason = f"{type(e).__name__}: {e}"[:120]
+                    self._of_last_close_at = time.time()
                     log.error(f"OrderFeed websocket exception: {e}")
                 await asyncio.sleep(5)
 

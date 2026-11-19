@@ -51,6 +51,7 @@ from .trade_manager import TradeManager
 from .telegram_listener import TelegramListener
 from . import database as db
 from .order_tune import validate_patch, apply_patch, tune_to_json, summary as tune_summary
+from .health_metrics import metrics as health_metrics
 
 if not Config.API_TOKEN:
     _log_no_token = logging.getLogger(__name__)
@@ -276,8 +277,45 @@ _tick_drain_task: list[asyncio.Task] = []
 # Throttled drop counter so a full tick queue logs one line per minute
 # instead of one line (with full tick payloads) per dropped tick.
 _tick_drop_count: int = 0
+_tick_drops_total: int = 0
 _tick_drop_logged_at: float = 0.0
 _tick_warn_logged_at: float = 0.0
+
+
+def _put_tick(item) -> None:
+    """Queue one tick. Runs on the event loop.
+
+    Exceptions raised inside a call_soon_threadsafe callback never reach the
+    caller, so the QueueFull handler that used to wrap the scheduling call was
+    unreachable and every drop since this pipeline was written went uncounted.
+    Counting happens here, where the raise actually lands.
+    """
+    global _tick_drop_count, _tick_drops_total, _tick_drop_logged_at
+    global _tick_warn_logged_at
+    try:
+        tick_queue.put_nowait(item)
+    except asyncio.QueueFull:
+        _tick_drop_count += 1
+        _tick_drops_total += 1
+        now = time.monotonic()
+        if now - _tick_drop_logged_at >= 60:
+            log.warning(
+                "Tick queue full — dropping ticks (%d dropped in last 60s, "
+                "%d total). Increase maxsize or reduce DB write frequency.",
+                _tick_drop_count, _tick_drops_total,
+            )
+            _tick_drop_count = 0
+            _tick_drop_logged_at = now
+        return
+    qsize = tick_queue.qsize()
+    if qsize > 4000:
+        now = time.monotonic()
+        if now - _tick_warn_logged_at >= 60:
+            _tick_warn_logged_at = now
+            log.warning(
+                "Tick queue at %d/%d (%.0f%%) — consider increasing maxsize",
+                qsize, tick_queue.maxsize, qsize / tick_queue.maxsize * 100,
+            )
 
 
 def enqueue_tick(token, ltp, data):
@@ -287,34 +325,12 @@ def enqueue_tick(token, ltp, data):
     Never logs payloads: at tick rates, per-drop logging is what filled the
     disk with multi-GB error logs.
     """
-    global _main_loop, _tick_drop_count, _tick_drop_logged_at
     if _main_loop is None:
         return
     try:
-        _main_loop.call_soon_threadsafe(tick_queue.put_nowait, (token, ltp, data))
-        qsize = tick_queue.qsize()
-        if qsize > 4000:
-            global _tick_warn_logged_at
-            now_warn = time.monotonic()
-            if now_warn - _tick_warn_logged_at >= 60:
-                _tick_warn_logged_at = now_warn
-                log.warning(
-                    "Tick queue at %d/5000 (%.0f%%) — consider increasing maxsize",
-                    qsize, qsize / 5000 * 100,
-                )
+        _main_loop.call_soon_threadsafe(_put_tick, (token, ltp, data))
     except RuntimeError:
         pass  # Event loop closed during shutdown
-    except asyncio.QueueFull:
-        _tick_drop_count += 1
-        now = time.monotonic()
-        if now - _tick_drop_logged_at >= 60:
-            log.warning(
-                "Tick queue full — dropping ticks (%d dropped in last 60s). "
-                "Increase maxsize or reduce DB write frequency.",
-                _tick_drop_count,
-            )
-            _tick_drop_count = 0
-            _tick_drop_logged_at = now
 
 
 async def tick_consumer():
@@ -422,6 +438,7 @@ async def lifespan(app: FastAPI):
         "Starting trading platform — mode=%s, kotak_env=%s",
         Config.TRADING_MODE, Config.kotak_env(),
     )
+    await health_metrics.start()
     await db.init_db()
     await manager.paper_trader.rehydrate_from_db()
     try:
@@ -741,6 +758,7 @@ async def lifespan(app: FastAPI):
     if _tick_drain_task:
         _tick_drain_task[0].cancel()
 
+    await health_metrics.stop()
     await db.close_connections()
     log.info("Trading platform stopped")
 
@@ -878,12 +896,45 @@ class StrategyRequest(BaseModel):
 
 # ── REST Endpoints ────────────────────────────────────────────────────────────
 
+def _runtime_snapshot() -> dict:
+    """Live engine + host figures for the dashboard health panel.
+
+    Every field is a cheap in-memory read or a /proc parse that the sampler
+    already refreshed in the last 5 s. This must never turn /api/status into
+    the slow endpoint that once caused 858 restart storms.
+    """
+    try:
+        rt = health_metrics.snapshot()
+    except Exception:
+        log.exception("runtime snapshot failed")
+        rt = {}
+    try:
+        rt["tick_queue"] = {
+            "depth": tick_queue.qsize(),
+            "max": tick_queue.maxsize,
+            "drops_total": _tick_drops_total,
+        }
+    except Exception:
+        rt["tick_queue"] = {"error": "unavailable"}
+    try:
+        rt["order_feed"] = manager.market_feed.order_feed_stats()
+    except Exception:
+        rt["order_feed"] = {"error": "unavailable"}
+    try:
+        from .autotrender import _candles
+        rt["candles"] = _candles.stats()
+    except Exception:
+        rt["candles"] = {"error": "unavailable"}
+    return rt
+
+
 @app.get("/api/status")
 async def get_status():
     status = manager.get_status()
     status["telegram"]    = telegram.is_running
     status["ws_clients"]  = len(ws_manager.active)
     status["stop_trading"] = _stop_trading
+    status["runtime"] = _runtime_snapshot()
     return status
 
 
@@ -904,6 +955,35 @@ async def get_health():
     return {"ok": True, "mode": getattr(manager, "mode", "?"),
             "market_feed": bool(getattr(manager, "market_feed", None)),
             "option_chain": oc}
+
+
+OPS_HEALTH_FILE = "/run/kotak-host-health.json"
+
+
+@app.get("/api/health/ops")
+async def get_ops_health():
+    """Host + security facts written by host-health.timer (root, every 60 s).
+
+    The app runs unprivileged and cannot read certbot, fail2ban or logrotate
+    state, so a root timer publishes a small JSON file instead of granting
+    the service more privilege.
+    """
+    try:
+        with open(OPS_HEALTH_FILE) as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {"available": False, "reason": "host-health.timer not installed"}
+    except Exception as e:
+        return {"available": False, "reason": f"unreadable: {e}"}
+    try:
+        age = time.time() - float(data.get("generated_at") or 0)
+    except (TypeError, ValueError):
+        age = 1e9
+    if age > 150:
+        return {"available": False,
+                "reason": f"stale ({age:.0f}s > 150s)", "data": data}
+    data["available"] = True
+    return data
 
 
 @app.get("/api/messages")

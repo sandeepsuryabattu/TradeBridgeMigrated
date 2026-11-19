@@ -71,6 +71,8 @@ class CandleBuilder:
         self.rejected_ticks = 0
         self._persist_path = persist_path
         self._dirty = False
+        self._dirty_since = 0.0
+        self._last_flush_ts = 0.0
         if persist_path:
             self._load()
 
@@ -126,7 +128,9 @@ class CandleBuilder:
                 del self._closed[sym][:-self.max_bars]
                 # No I/O here: this runs inline in the tick loop. The flush
                 # loop coalesces bar closes and encodes off-thread.
-                self._dirty = True
+                if not self._dirty:
+                    self._dirty_since = time.time()
+                    self._dirty = True
             self._open[sym] = {"bucket": bucket, "t": bucket, "o": px,
                                "h": px, "l": px, "c": px, "v": 1,
                                "q": qty, "atm": avg_px, "gap": gap}
@@ -191,6 +195,7 @@ class CandleBuilder:
             return False
         if self._write(self._snapshot()):
             self._dirty = False
+            self._last_flush_ts = time.time()
             return True
         return False
 
@@ -206,8 +211,23 @@ class CandleBuilder:
         data = self._snapshot()
         if await asyncio.to_thread(self._write, data):
             self._dirty = False
+            self._last_flush_ts = time.time()
             return True
         return False
+
+    def stats(self) -> dict:
+        """Persistence state for the dashboard. Never raises."""
+        now = time.time()
+        dirty = bool(self._dirty)
+        return {
+            "dirty": dirty,
+            "dirty_age_secs": (round(now - self._dirty_since, 1)
+                               if dirty and self._dirty_since else None),
+            "last_flush_age_secs": (round(now - self._last_flush_ts, 1)
+                                    if self._last_flush_ts else None),
+            "symbols": len(self._closed),
+            "bars": sum(len(b) for b in self._closed.values()),
+        }
 
     def _load(self) -> None:
         """Reload same-session bars. Stale (>today IST) bars dropped. Never raises."""
