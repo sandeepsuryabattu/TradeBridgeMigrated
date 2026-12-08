@@ -85,6 +85,11 @@ def _is_option_leg(info: dict) -> bool:
     return bool(seg.endswith("_fo")) and bool(_OPT_SUFFIX_RE.search(sym))
 
 
+def _segment_family(seg: str) -> str:
+    """'commodity' for MCX, 'equity' for everything NSE/BSE."""
+    return "commodity" if "mcx" in str(seg or "").lower() else "equity"
+
+
 class MarketFeed:
     """Manages Kotak Neo async websocket subscriptions for live market and order data."""
 
@@ -850,6 +855,61 @@ class MarketFeed:
             pass
         return self._market_status_cache
 
+    def _segment_families_open(self) -> set[str]:
+        """{'equity'|'commodity'} of exchange families trading right now.
+
+        Mirrors `_is_active_market_open` but returns the families instead of a
+        yes/no, so the watchdog can ask "whose books should be ticking?".
+        """
+        now_dt = datetime.now(_IST)
+        if (_outside_trading_window(now_dt)
+                or self._is_market_holiday_cached(now_dt.date())):
+            return set()
+        t = now_dt.time()
+        fams: set[str] = set()
+        mkt_state = self._get_market_state()
+        if mkt_state:
+            if mkt_state.get("capital market") == "open":
+                fams.add("equity")
+            if mkt_state.get("commodity") == "open":
+                fams.add("commodity")
+            return fams
+        if dt_time(9, 15) <= t <= dt_time(15, 30):
+            fams.add("equity")
+        if dt_time(9, 0) <= t <= dt_time(23, 30):
+            fams.add("commodity")
+        return fams
+
+    def _open_book_tick_age(self) -> float | None:
+        """Age of the newest book tick in an exchange family that is open.
+
+        None means "nothing to judge": e.g. 19:00 IST with only MCX *option*
+        legs subscribed. Commodity is open until 23:30, but option legs are
+        not books, so the old global clock aged out and rebuilt both sockets
+        every 75 s for the whole evening — which also flapped the order feed
+        and painted the dashboard red for no reason.
+        """
+        open_fams = self._segment_families_open()
+        if not open_fams:
+            return None
+        newest = None
+        for info in list(self._subscriptions.values()):
+            if _is_option_leg(info):
+                continue
+            if _segment_family(info.get("exchange_segment")) not in open_fams:
+                continue
+            ts = float(info.get("last_tick_ts") or 0.0)
+            if ts and (newest is None or ts > newest):
+                newest = ts
+        # Index channels are books too (spot proxies) and arrive outside
+        # _subscriptions.
+        if "equity" in open_fams and self._last_index_tick_time:
+            if newest is None or self._last_index_tick_time > newest:
+                newest = self._last_index_tick_time
+        if newest is None:
+            return None
+        return time.time() - newest
+
     def _is_active_market_open(self) -> bool:
         """Check whether the market is open for our actively subscribed instruments.
         Uses live NSE API if available; falls back to exchange trading hours.
@@ -1036,11 +1096,11 @@ class MarketFeed:
 
             # Judge the books, not the tape at large: a socket that still
             # prints only option legs is not healthy. Before the first book
-            # packet of the session there is nothing to judge, so elapsed is 0
-            # and the reconnect never fires on an unmeasurable clock.
-            elapsed = (time.time() - self._last_book_tick_time
-                       if self._last_book_tick_time else 0.0)
-            if elapsed > HEARTBEAT_STALE_THRESHOLD:
+            # packet of the session there is nothing to judge, so age is None
+            # and the reconnect never fires on an unmeasurable clock — the
+            # same goes for an open exchange where we hold only option legs.
+            elapsed = self._open_book_tick_age()
+            if elapsed is not None and elapsed > HEARTBEAT_STALE_THRESHOLD:
                 log.warning("No book ticks for %.0fs — triggering full reconnect",
                             elapsed)
                 self._last_close_time = time.time()
@@ -1078,6 +1138,10 @@ class MarketFeed:
             info = self._subscriptions[token]
             info["ltp"] = ltp
             self._last_tick_time = time.time()
+            # Epoch arrival time per subscription: the watchdog needs to know
+            # which books (and which exchange family) are actually ticking,
+            # not just the last tick anywhere.
+            info["last_tick_ts"] = self._last_tick_time
             if not _is_option_leg(info):
                 self._last_book_tick_time = self._last_tick_time
 

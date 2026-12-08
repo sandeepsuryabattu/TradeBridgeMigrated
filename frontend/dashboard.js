@@ -1404,11 +1404,12 @@ function getHealthChecks() {
     } else {
         const sensexAge = healthState.lastSensexTick ? Math.floor((now - healthState.lastSensexTick) / 1000) : null;
         const sensexOk = sensexAge !== null && sensexAge < 60;
-        const sensexWarn = !inMarket;
         checks.push({
             label: 'SENSEX Feed',
-            ok: sensexOk || sensexWarn,
-            warn: sensexWarn,
+            ok: sensexOk || !inMarket,
+            // A closed market is not a fault: keep the tile neutral after
+            // hours, or the header stays yellow every evening for nothing.
+            warn: false,
             detail: sensexWarn
                 ? 'Outside market hours'
                 : (sensexAge === null ? 'No tick received yet' : (sensexOk ? `Live — last tick ${sensexAge}s ago` : `Stale — ${sensexAge}s ago`)),
@@ -1427,14 +1428,16 @@ function getHealthChecks() {
     const instrAge = healthState.lastInstrumentTick ? Math.floor((now - healthState.lastInstrumentTick) / 1000) : null;
     const instrOk = instrAge !== null && instrAge < 60;
     const noSignals = activeSignals.length === 0;
-    const instrWarn = !inMarket || noSignals;
+    // Missing legs only matter while the market runs; after hours the tile is
+    // informational, so it must not keep the header yellow all evening.
+    const instrWarn = inMarket && noSignals;
     checks.push({
         label: 'Instrument LTP',
-        ok: instrOk || instrWarn,
+        ok: instrOk || !inMarket || instrWarn,
         warn: instrWarn,
-        detail: noSignals
-            ? 'No active signals to track'
-            : (!inMarket ? 'Outside market hours'
+        detail: !inMarket
+            ? 'Outside market hours'
+            : (noSignals ? 'No active signals to track'
                 : (instrAge === null ? 'No tick yet'
                     : (instrOk ? `Live — last tick ${instrAge}s ago` : `Stale — ${instrAge}s ago`))),
     });
