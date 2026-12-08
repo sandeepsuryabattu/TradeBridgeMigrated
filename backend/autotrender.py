@@ -1787,19 +1787,53 @@ async def _candle_flush_loop() -> None:
             log.exception("candle flush loop error")
 
 
+def start_candle_flush() -> bool:
+    """Start bar persistence (idempotent).
+
+    Deliberately separate from the signal engine: switching autotrender OFF
+    must not stop candles being written, or the dashboard's Candle Persist
+    tile goes red two minutes later while nothing is actually wrong.
+    """
+    global _flush_task
+    if _flush_task is not None:
+        return True
+    try:
+        _flush_task = asyncio.create_task(_candle_flush_loop())
+        return True
+    except Exception:
+        log.exception("candle flush start failed")
+        return False
+
+
+async def stop_candle_flush(flush: bool = True) -> None:
+    """Cancel the persistence loop, optionally with one final flush."""
+    global _flush_task
+    task, _flush_task = _flush_task, None
+    if task is not None:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            log.exception("candle flush stop failed")
+    if flush:
+        try:
+            await _candles.flush()
+        except Exception:
+            log.exception("candle flush on shutdown failed")
+
+
 def start_scheduler() -> bool:
     """Create the background task (idempotent). Called from lifespan startup."""
-    global _sched_task, _flush_task
+    global _sched_task
     if _sched_task is not None:
         return True
     if not _sched_enabled:
         log.info("autotrender scheduler is switched OFF by the user — not starting")
         return False
     try:
-        import asyncio
         _sched_task = asyncio.create_task(_scheduler_loop())
-        if _flush_task is None:
-            _flush_task = asyncio.create_task(_candle_flush_loop())
         log.info("autotrender scheduler started (every %ss)", SCHED_INTERVAL_SECS)
         return True
     except Exception:
@@ -1808,21 +1842,17 @@ def start_scheduler() -> bool:
 
 
 async def stop_scheduler() -> None:
-    global _sched_task, _flush_task
+    """Cancel only the signal loop — candle persistence keeps running."""
+    global _sched_task
     task, _sched_task = _sched_task, None
     if task is not None:
         task.cancel()
-    ftask, _flush_task = _flush_task, None
-    if ftask is not None:
-        ftask.cancel()
-    try:
-        await _candles.flush()
-    except Exception:
-        log.exception("candle flush on shutdown failed")
         try:
             await task
-        except Exception:
+        except asyncio.CancelledError:
             pass
+        except Exception:
+            log.exception("scheduler stop failed")
 
 
 # Boot-time restore (runs once at import, after all module state exists).

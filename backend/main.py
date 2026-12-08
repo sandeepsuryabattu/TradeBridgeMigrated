@@ -797,15 +797,19 @@ async def lifespan(app: FastAPI):
 
     log.info("Trading platform started")
     try:
-        from .autotrender import start_scheduler
+        from .autotrender import start_candle_flush, start_scheduler
+        # Persistence is not part of the signal engine: keep writing bars
+        # even while autotrender is switched OFF.
+        start_candle_flush()
         start_scheduler()
     except Exception:
         log.exception("Autotrender scheduler start failed — bot continues without it")
     yield
 
     try:
-        from .autotrender import stop_scheduler
+        from .autotrender import stop_candle_flush, stop_scheduler
         await stop_scheduler()
+        await stop_candle_flush()
     except Exception:
         log.exception("Autotrender scheduler stop failed")
     await telegram.stop()
@@ -1466,9 +1470,11 @@ async def set_autotrender_scheduler(req: AutotrenderRequest):
     a restart or watchdog heal cannot silently re-enable it.
     """
     from .autotrender import (scheduler_running, set_scheduler_enabled,
-                              start_scheduler, stop_scheduler)
+                              start_candle_flush, start_scheduler,
+                              stop_scheduler)
     if req.enabled:
         set_scheduler_enabled(True)
+        start_candle_flush()  # candle persistence is independent of the switch
         start_scheduler()
     else:
         await stop_scheduler()

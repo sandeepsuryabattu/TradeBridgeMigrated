@@ -681,3 +681,42 @@ def test_engine_switch_persists_and_gates_start(tmp_path, monkeypatch):
 
     at.set_scheduler_enabled(True)
     assert at._load_enabled() is True
+
+
+def test_candle_flush_survives_engine_switch_off(tmp_path, monkeypatch):
+    """Candle Persist must not go red just because autotrender is switched OFF.
+
+    The flush loop used to be created inside start_scheduler(), so an OFF
+    engine silently stopped writing bars and the dashboard tile went crit.
+    """
+    monkeypatch.setattr(at, "_ENABLED_FILE", str(tmp_path / "enabled.json"))
+    monkeypatch.setattr(at, "_sched_task", None)
+    monkeypatch.setattr(at, "_flush_task", None)
+    at.set_scheduler_enabled(False)
+
+    async def go():
+        assert at.start_scheduler() is False
+        assert at._sched_task is None
+        assert at.start_candle_flush() is True
+        assert at._flush_task is not None
+        await at.stop_candle_flush(flush=False)
+        assert at._flush_task is None
+
+    asyncio.run(go())
+
+
+def test_stopping_scheduler_leaves_flush_loop_running(tmp_path, monkeypatch):
+    monkeypatch.setattr(at, "_ENABLED_FILE", str(tmp_path / "enabled.json"))
+    monkeypatch.setattr(at, "_sched_task", None)
+    monkeypatch.setattr(at, "_flush_task", None)
+    at.set_scheduler_enabled(True)
+
+    async def go():
+        assert at.start_candle_flush() is True
+        assert at.start_scheduler() is True
+        await at.stop_scheduler()
+        assert at._sched_task is None
+        assert at._flush_task is not None          # still persisting bars
+        await at.stop_candle_flush(flush=False)
+
+    asyncio.run(go())
