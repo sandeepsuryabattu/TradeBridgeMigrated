@@ -1385,13 +1385,16 @@ function getHealthChecks() {
         if (legs) notes.push(`${legs} option leg${legs === 1 ? '' : 's'} quiet`);
         if (frozen) notes.push(`${frozen} FROZEN — price not advancing`);
         const tail = notes.length ? ` · ${notes.join(' · ')}` : '';
-        const ffWarn = !live && ff.stale_count > 0;
+        const ffWarn = live && ff.stale_count > 0;
         checks.push({
             label: 'Feed Freshness',
             ok: ff.stale_count === 0 || !live,
+            // Outside hours every book is silent by definition; warning there
+            // painted the header yellow every evening. Only a live session
+            // with silent books is actionable.
             warn: ffWarn || (live && frozen > 0),
             detail: ff.stale_count > 0
-                ? (ffWarn
+                ? (!live
                     ? `Closed — ${ff.stale_count} silent since last print${tail}`
                     : `${ff.stale_count} BOOKS WENT SILENT: ` +
                       `${(ff.stale_symbols || []).join(', ')}${tail}`)
