@@ -12,7 +12,7 @@
     <link
         href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
         rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=9">
+    <link rel="stylesheet" href="style.css?v=10">
     <style>
         /* ── Stop Trading button ── */
         .btn-stop-trading {
@@ -166,6 +166,9 @@
                     <input type="date" id="trade-date-picker" class="trade-date-input" title="Filter all panels by date">
                     <button class="btn btn-sm btn-secondary" id="btn-load-all-trades" title="Show all history">All</button>
                 </div>
+                <button class="icon-btn" id="btn-at-toggle" data-on="1"
+                        title="Autotrender engine: ON — tap to switch off"
+                        aria-pressed="true">⏻</button>
                 <button class="icon-btn" id="btn-clear" title="Clear Dashboard Data" style="color: #ef4444;">🗑️</button>
                 <button class="icon-btn" id="btn-refresh" title="Hard Refresh" onclick="location.reload(true)">🔄</button>
                 <button class="icon-btn" id="btn-strategy" title="Strategy Setup">🎯</button>
@@ -880,7 +883,7 @@
     <!-- ── Toast Container ── -->
     <div id="toast-container"></div>
 
-    <script src="dashboard.js?v=41"></script>
+    <script src="dashboard.js?v=42"></script>
     <script src="performance.js?v=2"></script>
 </body>
 

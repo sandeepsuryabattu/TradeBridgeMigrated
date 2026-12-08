@@ -879,6 +879,9 @@ class ClearRequest(BaseModel):
 class StopTradingRequest(BaseModel):
     enabled: bool
 
+class AutotrenderRequest(BaseModel):
+    enabled: bool
+
 class StrategyRequest(BaseModel):
     scope:                    str             = "default"  # "default" | "NIFTY"
     lots:                      int             = 1
@@ -1363,6 +1366,32 @@ async def set_stop_trading(req: StopTradingRequest):
     log.info("Stop trading set to %s", _stop_trading)
     await ws_manager.broadcast({"type": "stop_trading_update", "data": {"enabled": _stop_trading}})
     return {"status": "ok", "enabled": _stop_trading}
+
+
+@app.post("/api/autotrender/scheduler", dependencies=[Depends(require_api_token)])
+async def set_autotrender_scheduler(req: AutotrenderRequest):
+    """Switch the autonomous autotrender engine on or off.
+
+    OFF stops the background loop: no new auto calls are generated, nothing
+    is evaluated. Existing positions, pending orders and Telegram-signal
+    trading are untouched — this is not Kill All. The choice is persisted so
+    a restart or watchdog heal cannot silently re-enable it.
+    """
+    from .autotrender import (scheduler_running, set_scheduler_enabled,
+                              start_scheduler, stop_scheduler)
+    if req.enabled:
+        set_scheduler_enabled(True)
+        start_scheduler()
+    else:
+        await stop_scheduler()
+        set_scheduler_enabled(False)
+    running = scheduler_running()
+    log.info("Autotrender engine switched %s (running=%s)",
+             "ON" if req.enabled else "OFF", running)
+    await ws_manager.broadcast({"type": "autotrender_update",
+                                "data": {"enabled": req.enabled,
+                                         "running": running}})
+    return {"status": "ok", "enabled": req.enabled, "running": running}
 
 
 @app.post("/api/test-signal", dependencies=[Depends(require_api_token)])

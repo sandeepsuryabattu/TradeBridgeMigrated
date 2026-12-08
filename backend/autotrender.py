@@ -55,6 +55,50 @@ _BROKER_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="broker")
 # last-known state instead of emptiness.
 _STATE_FILE = os.path.join(os.path.dirname(__file__), "..", "data",
                            "autotrender_state.json")
+# User-facing on/off switch for the autonomous engine. Separate from the state
+# file (which is same-session only): a deliberate OFF must survive restarts,
+# or every deploy/watchdog restart would silently re-enable the desk.
+_ENABLED_FILE = os.path.join(os.path.dirname(__file__), "..", "data",
+                             "autotrender_enabled.json")
+
+
+def _load_enabled() -> bool:
+    """Persisted switch position. Default ON (behaviour before the switch)."""
+    try:
+        with open(_ENABLED_FILE) as f:
+            data = json.load(f)
+        return bool(data.get("enabled", True))
+    except Exception:
+        return True
+
+
+_sched_enabled: bool = _load_enabled()
+
+
+def scheduler_enabled() -> bool:
+    """True when the user has the engine switched on."""
+    return _sched_enabled
+
+
+def set_scheduler_enabled(enabled: bool) -> None:
+    """Persist the switch. Atomic, never raises."""
+    global _sched_enabled
+    _sched_enabled = bool(enabled)
+    try:
+        tmp = _ENABLED_FILE + ".tmp"
+        parent = os.path.dirname(_ENABLED_FILE)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(tmp, "w") as f:
+            json.dump({"enabled": _sched_enabled}, f)
+        os.replace(tmp, _ENABLED_FILE)
+    except Exception:
+        log.exception("autotrender: enabled flag save failed")
+
+
+def scheduler_running() -> bool:
+    """True when the background loop task is alive."""
+    return _sched_task is not None
 
 
 def _save_state() -> None:
@@ -711,6 +755,7 @@ async def engine_status() -> Dict[str, Any]:
     ns = _st("NIFTY")
     return {"symbols": out,
             "scheduler": {"running": _sched_task is not None,
+                          "enabled": _sched_enabled,
                           "last_bias": ns.get("last_bias"),
                           "auto_today": ns.get("count", 0),
                           "last_chain_keys": ns.get("chain_keys", [])}}
@@ -729,6 +774,7 @@ async def live_snapshot() -> Dict[str, Any]:
     out = dict(_last_live)
     out["ready"] = bool(_last_live.get("ready"))
     out["scheduler_running"] = _sched_task is not None
+    out["scheduler_enabled"] = _sched_enabled
     return out
 
 
@@ -1746,6 +1792,9 @@ def start_scheduler() -> bool:
     global _sched_task, _flush_task
     if _sched_task is not None:
         return True
+    if not _sched_enabled:
+        log.info("autotrender scheduler is switched OFF by the user — not starting")
+        return False
     try:
         import asyncio
         _sched_task = asyncio.create_task(_scheduler_loop())

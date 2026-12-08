@@ -666,3 +666,18 @@ def test_ingest_without_model_info_skips_tagging(wired, monkeypatch):
     rec = asyncio.run(at._ingest(call, auto_forward=True))
     assert "model" not in rec
     assert tagged == {}
+
+
+def test_engine_switch_persists_and_gates_start(tmp_path, monkeypatch):
+    """Dashboard ON/OFF must survive restarts and stop the loop, not just hide it."""
+    monkeypatch.setattr(at, "_ENABLED_FILE", str(tmp_path / "enabled.json"))
+    monkeypatch.setattr(at, "_sched_task", None)
+
+    at.set_scheduler_enabled(False)
+    assert at.scheduler_enabled() is False
+    assert at._load_enabled() is False
+    assert at.start_scheduler() is False          # OFF: no loop task created
+    assert at._sched_task is None
+
+    at.set_scheduler_enabled(True)
+    assert at._load_enabled() is True

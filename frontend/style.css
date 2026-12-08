@@ -320,6 +320,11 @@ header {
     transform: scale(1.05);
 }
 
+/* Autotrender engine switch — green ON, red OFF, on every viewport. */
+#btn-at-toggle[data-on="1"] { border-color: rgba(34, 197, 94, 0.6); color: #22c55e; }
+#btn-at-toggle[data-on="0"] { border-color: rgba(239, 68, 68, 0.6); color: #ef4444; }
+#btn-at-toggle[disabled] { opacity: 0.55; cursor: progress; }
+
 /* ── Dashboard Grid ── */
 #dashboard {
     flex: 1;
@@ -1515,6 +1520,12 @@ header {
     #btn-refresh::after  { content: 'Refresh'; }
     #btn-strategy::after { content: 'Strategy'; }
     #btn-settings::after { content: 'Settings'; }
+    #btn-autotrender::after { content: 'Autotrender'; }
+    #btn-perf::after        { content: 'Performance'; }
+    /* Engine switch: label and colour follow data-on, so the tile always
+       tells the truth about the running scheduler. */
+    #btn-at-toggle::after { content: 'Autotrender OFF'; color: #f87171; }
+    #btn-at-toggle[data-on="1"]::after { content: 'Autotrender ON'; color: #4ade80; }
 
     .panel-positions {
         grid-column: 1 / -1;

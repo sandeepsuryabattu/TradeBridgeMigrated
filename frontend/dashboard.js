@@ -179,14 +179,57 @@ document.addEventListener('DOMContentLoaded', () => {
     // the row is not yellow for the first minute after page load.
     const pollScheduler = () => fetch(`${API_BASE}/api/autotrender/engine-status`)
         .then(r => r.ok ? r.json() : null)
-        .then(d => { healthState.schedulerRunning = d ? !!d.scheduler.running : null; })
+        .then(d => {
+            healthState.schedulerRunning = d ? !!d.scheduler.running : null;
+            healthState.schedulerEnabled = d ? !!d.scheduler.enabled : null;
+            if (d) syncAtToggle(!!d.scheduler.running);
+        })
         .catch(() => { healthState.schedulerRunning = null; });
     pollScheduler();
     setInterval(pollScheduler, 60000);
 });
 
+// Reflect the engine's real state on the on/off tile (and its tooltip).
+function syncAtToggle(running) {
+    const btn = $('#btn-at-toggle');
+    if (!btn) return;
+    btn.dataset.on = running ? '1' : '0';
+    btn.setAttribute('aria-pressed', running ? 'true' : 'false');
+    btn.title = running
+        ? 'Autotrender engine: ON — tap to switch off'
+        : 'Autotrender engine: OFF — tap to switch on';
+}
+
+async function toggleAutotrender() {
+    const btn = $('#btn-at-toggle');
+    if (!btn) return;
+    const next = btn.dataset.on !== '1';
+    btn.disabled = true;
+    try {
+        const res = await fetch(`${API_BASE}/api/autotrender/scheduler`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: next }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const d = await res.json();
+        syncAtToggle(!!d.running);
+        healthState.schedulerRunning = !!d.running;
+        healthState.schedulerEnabled = !!d.enabled;
+        toast(d.running
+            ? 'Autotrender engine ON — books are being evaluated'
+            : 'Autotrender engine OFF — no new auto calls', 
+            d.running ? 'success' : 'warning');
+    } catch (e) {
+        toast(`Autotrender switch failed: ${e.message}`, 'error');
+    } finally {
+        btn.disabled = false;
+    }
+}
+
 // ── Event Listeners ───────────────────────────────────────────────────────────
 function bindEventListeners() {
+    $('#btn-at-toggle')?.addEventListener('click', toggleAutotrender);
     const hamburger = $('#btn-hamburger');
     const menu = $('#header-menu');
     if (hamburger && menu) {
@@ -662,6 +705,12 @@ function handleWSMessage(msg) {
                 state.stopTrading = !!msg.data.enabled;
                 updateStopTradingUI();
                 toast(state.stopTrading ? '⏸ Trading STOPPED — signals ignored' : '▶ Trading RESUMED', state.stopTrading ? 'warning' : 'success');
+                break;
+
+            case 'autotrender_update':
+                healthState.schedulerRunning = !!msg.data.running;
+                healthState.schedulerEnabled = !!msg.data.enabled;
+                syncAtToggle(!!msg.data.running);
                 break;
 
             case 'order_alert': {
@@ -1222,6 +1271,7 @@ const healthState = {
     feedFreshness: null,
     feedConnected: null,
     schedulerRunning: null,
+    schedulerEnabled: null,
     marketOpen: null,
     runtime: null,
 };
@@ -1425,14 +1475,24 @@ function getHealthChecks() {
     });
 
     // 9b. Engine scheduler — a dead loop means zero fires with every
-    // other bulb calm; nothing else on this panel detects it.
+    // other bulb calm; nothing else on this panel detects it. A deliberate
+    // OFF from the dashboard switch is a setting, not a fault: it must not
+    // paint the panel red, or the switch would look like a bug.
+    const schedKnown = healthState.schedulerRunning !== null
+        && healthState.schedulerRunning !== undefined;
+    const schedOffByUser = schedKnown && !healthState.schedulerRunning
+        && healthState.schedulerEnabled === false;
     checks.push({
         label: 'Engine Scheduler',
-        ok: healthState.schedulerRunning === true,
-        warn: healthState.schedulerRunning === null || healthState.schedulerRunning === undefined,
-        detail: (healthState.schedulerRunning === null || healthState.schedulerRunning === undefined)
+        ok: healthState.schedulerRunning === true || schedOffByUser,
+        warn: !schedKnown,
+        detail: !schedKnown
             ? 'Status not fetched yet'
-            : (healthState.schedulerRunning ? 'Running' : 'NOT RUNNING — no books being evaluated'),
+            : (healthState.schedulerRunning
+                ? 'Running'
+                : (schedOffByUser
+                    ? 'Off — switched off from the dashboard'
+                    : 'NOT RUNNING — no books being evaluated')),
     });
 
     // 10. Stop Trading flag
