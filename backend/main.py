@@ -1438,7 +1438,7 @@ async def resubscribe_signals():
 
 @app.post("/api/restart-backend", dependencies=[Depends(require_api_token)])
 async def restart_backend():
-    """Trigger a PM2 restart of this backend process.
+    """Trigger a systemd restart of this backend process.
     Fires after a 1.5s delay so the HTTP response can flush first.
     WARNING: causes ~10s downtime; open positions resume being managed after restart.
     NOTE: command is allowlisted (no user input) to avoid shell injection.
@@ -1448,15 +1448,15 @@ async def restart_backend():
     async def _delayed_restart():
         await asyncio.sleep(1.5)
         try:
-            subprocess.Popen(["pm2", "restart", "kotak-trader"])
-            log.info("restart_backend: pm2 restart triggered")
+            subprocess.Popen(["sudo", "-n", "systemctl", "restart", "kotak-trader"])
+            log.info("restart_backend: systemd restart triggered")
         except Exception:
-            log.exception("restart_backend: pm2 restart failed")
+            log.exception("restart_backend: systemd restart failed")
 
     asyncio.create_task(_delayed_restart())
     return {
         "status":  "ok",
-        "message": "PM2 restart triggered — expect ~10s downtime. The page will reconnect automatically.",
+        "message": "Backend restart triggered — expect ~10s downtime. The page will reconnect automatically.",
     }
 
 

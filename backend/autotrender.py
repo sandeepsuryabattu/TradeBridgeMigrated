@@ -248,6 +248,24 @@ def _ensure_underlying_sub(cfg: Dict[str, Any]) -> None:
                 resolved.get("exchange_segment") or cfg.get("segment", "mcx_fo"))
             log.info("autotrender: subscribed %s futures for %s book",
                      sym, cfg.get("segment"))
+        # Rollover: retire the superseded front month for this book. The old
+        # token never unsubscribes itself, and its silent corpse keeps
+        # feed_freshness reporting the book stale long after the roll (live
+        # bug 2026-12-08: Nov GOLDM/NATGASMINI futures). One canonical
+        # symbol = one live contract.
+        if token in subs:
+            for other, info in list(subs.items()):
+                if other == token or not isinstance(info, dict):
+                    continue
+                if info.get("symbol") != sym:
+                    continue
+                try:
+                    feed.unsubscribe_instrument(other)
+                    log.info("autotrender: unsubscribed superseded %s "
+                             "contract (token %s)", sym, other)
+                except Exception:
+                    log.exception("autotrender: could not drop superseded "
+                                  "%s token %s", sym, other)
     except Exception:
         log.exception("autotrender underlying subscribe failed")
 

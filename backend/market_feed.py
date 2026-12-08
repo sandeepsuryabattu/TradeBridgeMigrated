@@ -692,6 +692,10 @@ class MarketFeed:
 
     def unsubscribe_instrument(self, token: str):
         token_str = str(token)
+        # Also drop a queued subscription: unsubscribing before the socket
+        # connects would otherwise resurrect the token on connect.
+        self._pending_subs = [s for s in self._pending_subs
+                              if str(s.get("instrument_token")) != token_str]
         if token_str in self._subscriptions:
             seg = self._subscriptions[token_str].get("exchange_segment", "bse_fo")
             del self._subscriptions[token_str]
@@ -723,14 +727,18 @@ class MarketFeed:
           built from it) is stuck — invisible to an arrival-only check.
 
         never_ticked = not open yet (pre-open, fresh restart, dead instrument).
+
+        Judgement is per symbol over its FRESHEST subscription: a rolled
+        front month lingers in the registry until the rollover prunes it, and
+        one silent corpse must not paint a live book red (live bug 2026-12-08:
+        expired Nov GOLDM/NATGASMINI futures kept both books "stale" while
+        the Feb/Dec contracts ticked normally).
         """
         now = datetime.now(timezone.utc)
-        worst = 0.0
-        stale: set[str] = set()
-        never: set[str] = set()
+        ages: dict[str, list] = {}
+        trade_ages: dict[str, list] = {}
         leg_stale: set[str] = set()
         legs = 0
-        frozen: set[str] = set()
         for info in self._subscriptions.values():
             if not isinstance(info, dict):
                 continue
@@ -746,27 +754,39 @@ class MarketFeed:
                     age = max(0.0, (now - dt).total_seconds())
                 except ValueError:
                     age = None
-            if age is None:
-                if not is_leg:
-                    never.add(sym)
-                continue
             if is_leg:
                 legs += 1
-                if age > STALE_AFTER_SECS:
+                if age is not None and age > STALE_AFTER_SECS:
                     leg_stale.add(sym)
                 continue
-            worst = max(worst, age)
-            if age > STALE_AFTER_SECS:
+            ages.setdefault(sym, []).append(age)
+            if age is not None and age <= STALE_AFTER_SECS:
+                trade_ts = info.get("last_trade_ts")
+                if trade_ts:
+                    try:
+                        trade_age = time.time() - float(trade_ts)
+                    except (TypeError, ValueError):
+                        trade_age = None
+                    if trade_age is not None:
+                        trade_ages.setdefault(sym, []).append(trade_age)
+
+        worst = 0.0
+        stale: set[str] = set()
+        never: set[str] = set()
+        frozen: set[str] = set()
+        for sym, seen in ages.items():
+            live = [a for a in seen if a is not None]
+            if not live:
+                never.add(sym)
+                continue
+            freshest = min(live)
+            worst = max(worst, freshest)
+            if freshest > STALE_AFTER_SECS:
                 stale.add(sym)
                 continue
-            trade_ts = info.get("last_trade_ts")
-            if trade_ts:
-                try:
-                    trade_age = time.time() - float(trade_ts)
-                except (TypeError, ValueError):
-                    trade_age = None
-                if trade_age is not None and trade_age > FROZEN_AFTER_SECS:
-                    frozen.add(sym)
+            tas = trade_ages.get(sym) or []
+            if tas and min(tas) > FROZEN_AFTER_SECS:
+                frozen.add(sym)
         return {"worst_age_secs": round(worst, 1),
                 "stale_symbols": sorted(stale)[:10], "stale_count": len(stale),
                 "never_symbols": sorted(never)[:10],

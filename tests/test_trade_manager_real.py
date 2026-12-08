@@ -83,10 +83,15 @@ class TestExecuteReal:
         signal = {"strike": "82000", "option_type": "CE", "entry_low": 145, "entry_high": 155}
         result = await trade_manager._execute_real(signal, signal_id=42)
 
+        # Sizing comes from the resolved strategy scope (per-underlying lot
+        # sizes), not the global default — see "honour per-underlying lot
+        # sizes" (2026-11-19).
+        strategy = trade_manager.get_strategy("")
+        expected_lots = max(1, int(strategy.get("lots") or trade_manager.lot_size))
         trade_manager.real_trader.place_order.assert_called_once_with(
             signal, 42,
-            lot_size=trade_manager.lot_size,
-            strategy=trade_manager.strategy,
+            lot_size=expected_lots,
+            strategy=strategy,
         )
 
     @pytest.mark.asyncio

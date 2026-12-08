@@ -49,7 +49,7 @@ do_restart() {
     return 1
   fi
   note "WATCHDOG: $reason — restarting"
-  pm2 restart kotak-trader >> "$LOG" 2>&1
+  sudo -n systemctl restart kotak-trader >> "$LOG" 2>&1
   date +%s >> "$RESTARTS"
   echo 0 > "$FAILS"
   ACTIONS="${ACTIONS}restart "
@@ -58,9 +58,9 @@ do_restart() {
   return 0
 }
 
-# 1. PM2 process alive?
-if ! pm2 list 2>/dev/null | grep -q 'kotak-trader.*online'; then
-  do_restart "kotak-trader not online"
+# 1. systemd unit active?
+if ! systemctl is-active --quiet kotak-trader; then
+  do_restart "kotak-trader not active"
 fi
 
 # 2. Health probe (cheap, in-memory). Two strikes before acting.
@@ -81,7 +81,7 @@ else
 fi
 
 # 3. Recent error burst? (last ~500 lines, alert threshold 20). Alert only.
-ERRS=$(pm2 logs kotak-trader --lines 500 --nostream 2>/dev/null | grep -ciE 'ERROR|Traceback' || true)
+ERRS=$(tail -n 500 "$APP_DIR/logs/service-error.log" 2>/dev/null | grep -ciE 'ERROR|Traceback' || true)
 if [ "$ERRS" -gt 20 ]; then
   note "WATCHDOG: error burst ($ERRS/500 lines) — needs human review"
   ACTIONS="${ACTIONS}error-burst "

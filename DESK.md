@@ -33,8 +33,11 @@ calibrate per-group profiles from real paper tape. Paper-only. No real orders.
 
 ## Deploy
 - scripts/deploy.sh ONLY (tests gate push+restart). origin/main ↔ VM
-  /home/ubuntu/kotaktegramv2 (pm2 kotak-trader). strategy.json is VM-local
-  live tuning — never overwrite.
+  /home/ubuntu/kotaktegramv2 (systemd `kotak-trader.service`, uvicorn on
+  127.0.0.1:8001; `tradebridge-watchdog.timer` every 5 min). Logs:
+  logs/service.log + logs/service-error.log. strategy.json is VM-local
+  live tuning — never overwrite. (Migrated off pm2 2026-12-08; the pm2 daemon
+  is retired and no longer supervises anything.)
 
 ## Open / verify 2026-10-16 09:15
 1. FUT subs streaming (CRUDEOIL/NATURALGAS/GOLD confirmed resolving).

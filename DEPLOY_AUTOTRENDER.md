@@ -35,8 +35,8 @@ git stash list   # confirm clean-ish; commit or stash local diffs first
 # on the VM:
 python3 -m pytest tests/test_autotrender_engine.py tests/test_autotrender_scheduler.py \
   tests/test_candle_builder.py tests/test_kotak_chain.py -q
-pm2 restart kotak-trader
-pm2 logs kotak-trader --lines 50 --nostream
+sudo systemctl restart kotak-trader
+tail -n 50 logs/service-error.log
 ```
 
 ## Calibration (one look, first trading morning)
@@ -58,7 +58,7 @@ cd /home/ubuntu/telegram-kotak-trader
 # disable scheduler only: set SCHED_MAX_PER_DAY = 0 in backend/autotrender.py
 # full removal: git stash / git checkout -- backend/main.py frontend/index.html
 #   + rm backend/autotrender*.py backend/candle_builder.py backend/kotak_chain.py
-pm2 restart kotak-trader
+sudo systemctl restart kotak-trader
 ```
 
 ## What to watch (first week)

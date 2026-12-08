@@ -477,6 +477,105 @@ def test_feed_freshness_frozen_book_packets_without_trades():
     assert out["frozen_symbols"] == ["RELIANCE"]
 
 
+def test_feed_freshness_rolled_contract_cannot_mask_live_book():
+    """Live 2026-12-08: GOLDM/NATGASMINI read stale for 80+ minutes.
+
+    The expired Nov futures were still in the registry under the canonical
+    symbol, while the rolled Feb/Dec contracts ticked normally. A book is
+    healthy if ANY of its subscriptions is fresh.
+    """
+    from datetime import datetime, timezone, timedelta
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    now = datetime.now(timezone.utc)
+    iso = lambda s: (now - timedelta(seconds=s)).isoformat().replace("+00:00", "Z")
+    feed._subscriptions = {
+        "495213": {"symbol": "GOLDM", "last_update": iso(4916),
+                   "exchange_segment": "mcx_fo"},
+        "559933": {"symbol": "GOLDM", "last_update": iso(2),
+                   "exchange_segment": "mcx_fo"},
+        "574319": {"symbol": "NATGASMINI", "last_update": iso(4916),
+                   "exchange_segment": "mcx_fo"},
+        "578249": {"symbol": "NATGASMINI", "last_update": iso(3),
+                   "exchange_segment": "mcx_fo"},
+    }
+    out = feed.feed_freshness()
+    assert out["stale_count"] == 0 and out["stale_symbols"] == []
+    assert out["worst_age_secs"] < 60
+
+
+def test_feed_freshness_stale_only_when_every_contract_is_silent():
+    """Dedup must not hide a genuinely dead book."""
+    from datetime import datetime, timezone, timedelta
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    now = datetime.now(timezone.utc)
+    iso = lambda s: (now - timedelta(seconds=s)).isoformat().replace("+00:00", "Z")
+    feed._subscriptions = {
+        "a": {"symbol": "GOLDM", "last_update": iso(900)},
+        "b": {"symbol": "GOLDM", "last_update": iso(1200)},
+        "c": {"symbol": "GOLDM", "last_update": ""},
+    }
+    out = feed.feed_freshness()
+    assert out["stale_symbols"] == ["GOLDM"] and out["stale_count"] == 1
+    assert out["worst_age_secs"] == 900.0
+
+
+def test_underlying_sub_rollover_drops_superseded_contract():
+    """A rolled front month must be unsubscribed, not left as a corpse."""
+    from types import SimpleNamespace
+    import backend.autotrender as at
+
+    class _Feed:
+        def __init__(self):
+            self._subscriptions = {
+                "OLD": {"symbol": "GOLDM", "exchange_segment": "mcx_fo"},
+                "LEG": {"symbol": "GOLD27NOV26121000CE", "exchange_segment": "mcx_fo"},
+            }
+            self.subscribed = []
+            self.unsubscribed = []
+
+        def subscribe_instrument(self, token, symbol, segment="mcx_fo"):
+            self._subscriptions[str(token)] = {"symbol": symbol,
+                                               "exchange_segment": segment}
+            self.subscribed.append((str(token), symbol))
+
+        def unsubscribe_instrument(self, token):
+            self._subscriptions.pop(str(token), None)
+            self.unsubscribed.append(str(token))
+
+    class _CM:
+        def resolve(self, sig):
+            return {"instrument_token": "NEW", "exchange_segment": "mcx_fo"}
+
+    feed = _Feed()
+    at.set_manager(SimpleNamespace(market_feed=feed, contract_master=_CM()))
+    try:
+        at._ensure_underlying_sub({"symbol": "GOLDM", "fut": "GOLD",
+                                   "segment": "mcx_fo"})
+    finally:
+        at.set_manager(None)
+
+    assert feed.subscribed == [("NEW", "GOLDM")]
+    assert feed.unsubscribed == ["OLD"]
+    assert "LEG" in feed._subscriptions      # option legs are not touched
+    assert feed._subscriptions["NEW"]["symbol"] == "GOLDM"
+
+
+def test_unsubscribe_drops_queued_subscription():
+    """Unsubscribing before the socket connects must not resurrect the token."""
+    from backend.market_feed import MarketFeed
+
+    feed = MarketFeed()
+    feed._pending_subs = [{"instrument_token": "7", "exchange_segment": "mcx_fo"}]
+    feed._subscriptions = {"7": {"symbol": "X", "exchange_segment": "mcx_fo"}}
+    feed.unsubscribe_instrument("7")
+    assert feed._pending_subs == []
+    assert "7" not in feed._subscriptions
+
+
 def test_process_tick_records_exchange_trade_time():
     """The frozen check depends on the SDK's last_trade_time surviving."""
     from backend.market_feed import MarketFeed

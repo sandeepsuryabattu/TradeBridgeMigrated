@@ -23,7 +23,7 @@ fi
 
 # Detect whether we are already executing locally on the trading host
 IS_LOCAL=0
-if command -v pm2 >/dev/null 2>&1 && pm2 describe kotak-trader >/dev/null 2>&1; then
+if command -v systemctl >/dev/null 2>&1 && systemctl cat kotak-trader.service >/dev/null 2>&1; then
     IS_LOCAL=1
 fi
 
@@ -37,7 +37,7 @@ if [ "$IS_LOCAL" -eq 1 ]; then
     fi
 
     echo "=== local restart ==="
-    pm2 restart kotak-trader
+    sudo -n systemctl restart kotak-trader
 
     echo "=== health ==="
     sleep 45
@@ -47,7 +47,7 @@ else
     git push origin main
     echo "=== VM pull + restart ==="
     ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=no Mumbai-Bot \
-        "git -C /home/ubuntu/kotaktegramv2 pull --ff-only && pm2 restart kotak-trader"
+        "git -C /home/ubuntu/kotaktegramv2 pull --ff-only && sudo -n systemctl restart kotak-trader"
     echo "=== health ==="
     sleep 45
     ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=no Mumbai-Bot \
