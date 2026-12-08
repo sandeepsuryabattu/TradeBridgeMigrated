@@ -34,6 +34,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta, time as dt_time
@@ -201,6 +202,54 @@ def save_strategies(strategies: dict):
             json.dump(strategies, f, indent=2)
     except Exception:
         log.exception("Could not save strategy to disk")  # [FIX #23]
+
+
+# Factory-reset template shared by "Reset all desks" (dashboard). One lot
+# everywhere; the point values stay scaled to each desk's premium, because a
+# global 5-pt activation on GOLDM (₹1.3L premium) would stop out instantly.
+# Snap-level fields are included so a reset does not silently drop them and
+# let the browser fall back to its own defaults.
+_RESET_BASE = {
+    **STRATEGY_DEFAULTS,
+    "lots": 1,
+    "entrySlippage": 1.0,
+    "slMode": "signal_trail",
+    "snapLevels": [{"snapPts": 10, "offset": 2} for _ in range(3)],
+    "snapTrailAfterL3": True,
+    "snapTrailGap": 3.0,
+}
+
+_RESET_SEEDS = {
+    "EQUITY": {"activationPoints": 4.0, "activationSLOffset": 1.0,
+               "trailGap": 3.0, "bouncePoints": 2,
+               "signalTrailInitialSLPoints": 4.0, "exitSlippage": 0.5,
+               "snapLevels": [{"snapPts": 2, "offset": 0.5},
+                              {"snapPts": 4, "offset": 1.0},
+                              {"snapPts": 6, "offset": 1.5}]},
+    "NATGASMINI": {"activationPoints": 1.5, "activationSLOffset": 0.5,
+                   "trailGap": 1.0, "bouncePoints": 1,
+                   "signalTrailInitialSLPoints": 2.0, "exitSlippage": 0.2,
+                   "snapLevels": [{"snapPts": 0.5, "offset": 0.2},
+                                  {"snapPts": 1.0, "offset": 0.3},
+                                  {"snapPts": 1.5, "offset": 0.5}]},
+    "GOLDM": {"activationPoints": 120.0, "activationSLOffset": 30.0,
+              "trailGap": 80.0, "bouncePoints": 50,
+              "signalTrailInitialSLPoints": 150.0, "exitSlippage": 5.0,
+              "snapLevels": [{"snapPts": 40, "offset": 5},
+                             {"snapPts": 80, "offset": 10},
+                             {"snapPts": 120, "offset": 15}]},
+}
+
+
+def default_strategies() -> dict:
+    """One lot + premium-scaled defaults for every desk scope."""
+    from .trade_manager import _STRATEGY_SCOPES
+    out = {}
+    for scope in _STRATEGY_SCOPES:
+        cfg = json.loads(json.dumps(_RESET_BASE))  # deep copy (snapLevels)
+        cfg.update(_RESET_SEEDS.get(scope, {}))
+        out[scope] = cfg
+    return out
 
 
 def save_strategy(strategy: dict):
@@ -1272,6 +1321,10 @@ async def get_settings():
         "lot_size": manager.lot_size,
         "strategy": manager.strategy,
         "strategies": getattr(manager, "strategies", {"default": manager.strategy}),
+        # Factory templates, so "Reset this desk" can stage the same
+        # premium-scaled numbers "Reset all desks" writes instead of a flat
+        # 5-pt activation that would stop GOLDM out on the first tick.
+        "defaults": default_strategies(),
     }
 
 
@@ -1314,6 +1367,41 @@ async def set_strategy(req: StrategyRequest):
     }})
     return {"status": "ok", "strategy": strategies[scope], "scope": scope,
             "strategies": strategies}
+
+
+@app.post("/api/settings/strategy/reset-all",
+          dependencies=[Depends(require_api_token)])
+async def reset_all_strategies():
+    """Factory reset every desk: one lot, premium-scaled points.
+
+    Destructive by design (strategy.json is live VM tuning), so the previous
+    file is copied to strategy.json.bak-<utc> before the overwrite. Lot size
+    follows the default scope, which the reset pins at 1.
+    """
+    fresh = default_strategies()
+    backup = None
+    try:
+        if os.path.exists(STRATEGY_FILE):
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            backup = f"{STRATEGY_FILE}.bak-{stamp}"
+            shutil.copy2(STRATEGY_FILE, backup)
+    except Exception:
+        log.exception("strategy reset: backup failed — continuing")
+    manager.strategies = fresh
+    manager.strategy = fresh["default"]
+    manager.set_lot_size(fresh["default"]["lots"])
+    save_strategies(fresh)
+    log.info("All strategy scopes reset to defaults (backup=%s)",
+             os.path.basename(backup) if backup else "none")
+    await ws_manager.broadcast({"type": "settings_update", "data": {
+        "strategy": manager.strategy,
+        "strategies": fresh,
+        "lot_size": manager.lot_size,
+        "scope": "default",
+    }})
+    return {"status": "ok", "strategies": fresh,
+            "lot_size": manager.lot_size,
+            "backup": os.path.basename(backup) if backup else None}
 
 
 # ── Kotak Auth ────────────────────────────────────────────────────────────────

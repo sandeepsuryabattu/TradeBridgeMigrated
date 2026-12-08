@@ -1037,6 +1037,7 @@ header {
     display: flex;
     gap: 12px;
     justify-content: flex-end;
+    flex-wrap: wrap;
     margin-top: 20px;
 }
 
@@ -1903,6 +1904,23 @@ header {
 @media (max-width: 540px) {
     .inputs-grid-2 {
         grid-template-columns: 1fr;
+    }
+
+    /* Three footer actions (reset all / reset desk / save) need a predictable
+       layout on a phone: two reset buttons side by side, save full width. */
+    .modal-strategy .modal-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+    }
+
+    .modal-strategy .modal-actions .btn {
+        width: 100%;
+        justify-content: center;
+    }
+
+    #btn-strategy-save {
+        grid-column: 1 / -1;
     }
 }
 

@@ -2806,6 +2806,10 @@ async function loadStrategy() {
                 applyStrategiesToState(data.strategy);
                 persistStrategy();
             }
+            // Server-side factory templates per desk (premium-scaled).
+            if (data.defaults && typeof data.defaults === 'object') {
+                state.strategyDefaults = data.defaults;
+            }
             if (data.lot_size != null) {
                 state.lotSize = data.lot_size;
                 const lotInput = $('#lot-input');
@@ -3092,13 +3096,47 @@ function bindStrategyModal() {
     $('#btn-strategy-reset')?.addEventListener('click', () => {
         // Stage defaults in memory (no paint, no persist), sync the form,
         // then run the confirmed save flow — the server must accept first.
+        // Use the server's per-desk template when we have it: GOLDM and
+        // NATGASMINI need premium-scaled points, not the generic 5-pt ones.
         const scope = currentScope();
-        if (!state.strategies) state.strategies = { default: { ...STRATEGY_DEFAULTS }, NIFTY: { ...STRATEGY_DEFAULTS } };
-        state.strategies[scope] = { ...STRATEGY_DEFAULTS };
-        state.strategy = { ...STRATEGY_DEFAULTS };
+        const seed = { ...STRATEGY_DEFAULTS,
+            ...((state.strategyDefaults && state.strategyDefaults[scope]) || {}) };
+        if (!state.strategies) state.strategies = { default: { ...seed }, NIFTY: { ...seed } };
+        state.strategies[scope] = { ...seed };
+        state.strategy = { ...seed };
         populateLotDropdown();
         syncStrategyModalToState();
         $('#btn-strategy-save')?.click();
+    });
+
+    // Reset every desk at once (server-side, one write). Deliberately behind a
+    // confirm: it overwrites live tuning for all scopes; the server keeps a
+    // strategy.json backup next to the file.
+    $('#btn-strategy-reset-all')?.addEventListener('click', async () => {
+        if (!confirm('⚠️ RESET ALL DESKS\n\nThis sets every strategy scope (NIFTY, SENSEX, EQUITY, COMMODITY, CRUDEOIL, NATGASMINI, GOLDM) to 1 lot and factory defaults.\n\nLive tuning for all desks is overwritten. A backup of strategy.json is kept on the server.\n\nContinue?')) return;
+        const btn = $('#btn-strategy-reset-all');
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ Resetting…'; }
+        try {
+            const res = await fetch(`${API_BASE}/api/settings/strategy/reset-all`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || (data.status && data.status !== 'ok')) {
+                throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+            }
+            await loadStrategy();
+            populateLotDropdown();
+            syncStrategyModalToState();
+            const lotInput = $('#lot-input');
+            if (lotInput) lotInput.value = data.lot_size ?? 1;
+            toast(`All desks reset to 1 lot + defaults${data.backup ? ` (backup: ${data.backup})` : ''}`, 'success');
+        } catch (err) {
+            toast(`Reset failed: ${err.message || 'request failed'}`, 'error');
+            try { await loadStrategy(); syncStrategyModalToState(); } catch { /* keep last known */ }
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = 'Reset All Desks'; }
+        }
     });
 
     $('#btn-strategy-save')?.addEventListener('click', async () => {
