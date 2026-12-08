@@ -39,15 +39,21 @@ def main() -> int:
     assert status.get("market_feed"), "feed task not running"
 
     engine = get("/api/autotrender/engine-status")
-    assert engine["scheduler"]["running"], "scheduler loop not running"
+    sched = engine["scheduler"]
+    # OFF from the dashboard is a deliberate setting, not a fault: the switch
+    # exists precisely so the engine can idle without failing every deploy.
+    # A loop that should be running and isn't is still a hard failure.
+    if sched.get("enabled", True):
+        assert sched.get("running"), "scheduler loop not running while enabled"
+    sched_desc = "scheduler running" if sched.get("running") else "scheduler OFF (switched off)"
 
     now_ist = datetime.now(timezone(timedelta(hours=5, minutes=30)))
     connected = bool(status.get("feed_connected"))
     if market_hours(now_ist):
         assert connected, "market is open but the Kotak socket is down"
-        print("gate ok: feed task up, socket open, scheduler running")
+        print(f"gate ok: feed task up, socket open, {sched_desc}")
     else:
-        print(f"gate ok: feed task up, scheduler running "
+        print(f"gate ok: feed task up, {sched_desc} "
               f"(socket {'open' if connected else 'down'} — market closed, "
               f"not required)")
     return 0
